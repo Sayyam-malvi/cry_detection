@@ -56,9 +56,8 @@ def mel_filterbank(sr: int = SR, n_fft: int = 512, n_mels: int = N_MELS) -> np.n
 FBANK = mel_filterbank()
 
 
-def read_mono(path: Path) -> np.ndarray:
-    """Read one WAV file and normalize it to mono floating-point audio at 16 kHz."""
-    rate, audio = wavfile.read(path)
+def prepare_audio(audio: np.ndarray, rate: int) -> np.ndarray:
+    """Normalize any waveform to mono floating-point audio at 16 kHz."""
     # Average channels so stereo and mono files use the same feature pipeline.
     if audio.ndim > 1:
         audio = audio.mean(axis=1)
@@ -78,9 +77,15 @@ def read_mono(path: Path) -> np.ndarray:
     return audio
 
 
-def features(path: Path) -> np.ndarray:
-    """Convert one audio file into 128 summary features (64 means + 64 stds)."""
-    x = read_mono(path)
+def read_mono(path: Path) -> np.ndarray:
+    """Read one WAV file and normalize it to mono floating-point audio at 16 kHz."""
+    rate, audio = wavfile.read(path)
+    return prepare_audio(audio, rate)
+
+
+def features_from_audio(audio: np.ndarray, rate: int = SR) -> np.ndarray:
+    """Convert waveform samples into 128 features for training or live inference."""
+    x = prepare_audio(audio, rate)
     needed = int(WINDOW * SR)
     # Use a fixed five-second window so every example has the same shape.
     if len(x) < needed:
@@ -94,6 +99,12 @@ def features(path: Path) -> np.ndarray:
     spec = np.abs(np.fft.rfft(frames * np.hanning(n_fft), axis=1)) ** 2
     logmel = np.log(np.maximum(spec @ FBANK.T, 1e-10))
     return np.concatenate([logmel.mean(axis=0), logmel.std(axis=0)]).astype(np.float32)
+
+
+def features(path: Path) -> np.ndarray:
+    """Read a WAV file and convert it to the same 128 features used by the model."""
+    rate, audio = wavfile.read(path)
+    return features_from_audio(audio, rate)
 
 
 def collect(data: Path) -> tuple[list[Path], np.ndarray, np.ndarray, np.ndarray]:

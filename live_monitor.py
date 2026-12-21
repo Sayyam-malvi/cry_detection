@@ -1,0 +1,164 @@
+"""Desktop/Raspberry Pi live microphone screen for the cry detector.
+
+Train the classifier first with train_cry_detector.py, then run:
+    python live_monitor.py
+
+This prototype analyzes non-overlapping five-second microphone windows. It is
+not an infant-care alarm: the current evaluation detected 0/40 held-out cries.
+"""
+from __future__ import annotations
+
+import argparse
+import threading
+import tkinter as tk
+from pathlib import Path
+from tkinter import messagebox
+
+import joblib
+import numpy as np
+import sounddevice as sd
+
+from train_cry_detector import SR, WINDOW, features_from_audio
+
+
+class CryMonitor:
+    """Small Tkinter UI that displays predictions from live microphone audio."""
+
+    def __init__(self, root: tk.Tk, model_path: Path) -> None:
+        self.root = root
+        self.model_path = model_path
+        self.model = None
+        self.stop_event = threading.Event()
+        self.worker: threading.Thread | None = None
+        self.closing = False
+
+        root.title("Automated Cradle | Cry Detection Monitor")
+        root.geometry("640x400")
+        root.configure(bg="#101820")
+        root.minsize(560, 360)
+
+        tk.Label(root, text="AUTOMATED CRADLE", bg="#101820", fg="#9fb3c8",
+                 font=("Segoe UI", 12, "bold")).pack(pady=(22, 4))
+        tk.Label(root, text="Baby Cry Detection", bg="#101820", fg="white",
+                 font=("Segoe UI", 25, "bold")).pack()
+
+        self.result = tk.Label(root, text="READY", bg="#23303c", fg="#dce7f0",
+                               font=("Segoe UI", 27, "bold"), width=22, pady=18)
+        self.result.pack(pady=18)
+        self.score = tk.Label(root, text="Cry score: --", bg="#101820", fg="#dce7f0",
+                              font=("Segoe UI", 12))
+        self.score.pack()
+        self.status = tk.Label(root, text="Checking for trained model…", bg="#101820",
+                               fg="#9fb3c8", font=("Segoe UI", 10))
+        self.status.pack(pady=6)
+        self.warning = tk.Label(
+            root,
+            text="PROTOTYPE ONLY — current test detected 0 of 40 held-out cries.",
+            bg="#101820", fg="#ffbf69", font=("Segoe UI", 10, "bold"), wraplength=580,
+        )
+        self.warning.pack(pady=(5, 12))
+
+        buttons = tk.Frame(root, bg="#101820")
+        buttons.pack()
+        self.start_button = tk.Button(buttons, text="Start listening", command=self.start,
+                                      font=("Segoe UI", 11, "bold"), padx=16, pady=8)
+        self.start_button.pack(side=tk.LEFT, padx=6)
+        self.stop_button = tk.Button(buttons, text="Stop", command=self.stop,
+                                     font=("Segoe UI", 11), padx=16, pady=8, state=tk.DISABLED)
+        self.stop_button.pack(side=tk.LEFT, padx=6)
+        tk.Label(root, text="Analyzes 5-second microphone windows at 16 kHz",
+                 bg="#101820", fg="#74899b", font=("Segoe UI", 9)).pack(pady=14)
+
+        if model_path.exists():
+            try:
+                self.model = joblib.load(model_path)
+                self.status.configure(text=f"Model loaded: {model_path}", fg="#8bd49c")
+            except Exception as exc:
+                self.status.configure(text=f"Could not load model: {exc}", fg="#ff7b72")
+                self.start_button.configure(state=tk.DISABLED)
+        else:
+            self.status.configure(
+                text="Model not found. Train first: python train_cry_detector.py",
+                fg="#ff7b72",
+            )
+            self.start_button.configure(state=tk.DISABLED)
+
+        root.protocol("WM_DELETE_WINDOW", self.close)
+
+    def start(self) -> None:
+        """Start microphone capture on a worker thread so the UI stays responsive."""
+        if self.model is None or (self.worker and self.worker.is_alive()):
+            return
+        self.stop_event.clear()
+        self.start_button.configure(state=tk.DISABLED)
+        self.stop_button.configure(state=tk.NORMAL)
+        self.status.configure(text="Listening… analyzing five-second windows", fg="#8bd49c")
+        self.worker = threading.Thread(target=self.listen_loop, daemon=True)
+        self.worker.start()
+
+    def listen_loop(self) -> None:
+        """Record five-second clips and send each clip through the trained pipeline."""
+        frames = int(SR * WINDOW)
+        while not self.stop_event.is_set():
+            try:
+                audio = sd.rec(frames, samplerate=SR, channels=1, dtype="float32", blocking=True)
+                if self.stop_event.is_set():
+                    break
+                vector = features_from_audio(np.asarray(audio), SR).reshape(1, -1)
+                prediction = int(self.model.predict(vector)[0])
+                cry_score = float(self.model.predict_proba(vector)[0, 1])
+                self.root.after(0, self.show_prediction, prediction, cry_score)
+            except Exception as exc:
+                if not self.closing:
+                    self.root.after(0, self.show_error, str(exc))
+                break
+        if not self.closing:
+            self.root.after(0, self.listening_stopped)
+
+    def show_prediction(self, prediction: int, cry_score: float) -> None:
+        """Update the visible label after the worker finishes one audio window."""
+        if prediction == 1:
+            self.result.configure(text="CRY DETECTED", bg="#632d32", fg="#ffe6e6")
+        else:
+            self.result.configure(text="NO CRY DETECTED", bg="#244c3a", fg="#e6ffed")
+        self.score.configure(text=f"Raw cry score: {cry_score:.1%}  (not calibrated for care use)")
+
+    def show_error(self, detail: str) -> None:
+        """Show microphone or inference errors without crashing the application."""
+        self.status.configure(text=f"Audio error: {detail}", fg="#ff7b72")
+
+    def listening_stopped(self) -> None:
+        """Restore buttons after Stop or a recording error."""
+        self.start_button.configure(state=tk.NORMAL if self.model is not None else tk.DISABLED)
+        self.stop_button.configure(state=tk.DISABLED)
+        if not self.stop_event.is_set():
+            self.status.configure(text="Listening stopped after an audio error", fg="#ff7b72")
+        else:
+            self.status.configure(text="Stopped", fg="#9fb3c8")
+
+    def stop(self) -> None:
+        """Ask the worker to stop after its current five-second recording finishes."""
+        self.stop_event.set()
+        self.status.configure(text="Stopping after current audio window…", fg="#ffbf69")
+        self.stop_button.configure(state=tk.DISABLED)
+
+    def close(self) -> None:
+        """Stop capture and close the window."""
+        self.closing = True
+        self.stop_event.set()
+        sd.stop()
+        self.root.destroy()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Show live baby-cry classification on screen.")
+    parser.add_argument("--model", type=Path, default=Path("artifacts/cry_detector.joblib"),
+                        help="Path to the trained joblib model")
+    args = parser.parse_args()
+    root = tk.Tk()
+    CryMonitor(root, args.model)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

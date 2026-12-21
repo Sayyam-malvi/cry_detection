@@ -34,6 +34,16 @@ Outputs:
 - `artifacts/cry_detector.joblib`: fitted classifier
 - `artifacts/metrics.json`: held-out accuracy, precision, recall, F1, ROC-AUC and confusion matrix
 
+## Live detection screen
+
+After training the model and connecting a microphone to the computer or Raspberry Pi, run:
+
+```powershell
+python live_monitor.py
+```
+
+The Tkinter window listens to five-second windows and shows the current class and raw cry score. It includes a prototype warning because the current model did not detect held-out cries. The screen is a host-side demo; it does not yet send decisions to an Arduino or the cradle LCD.
+
 ## Current evaluation
 
 The current cross-source holdout scored **50% accuracy** (40/80), with **0% cry recall** (0/40 ESC-50 baby-cry clips detected). The model predicted every test clip as non-cry, so it **did not meet the 95% target** and is not suitable to drive an alert yet. This large drop from an ordinary random clip split shows a source/domain mismatch between the cry recordings and the held-out corpus. `artifacts/metrics.json` contains the full report.
@@ -44,7 +54,7 @@ The requested 95% accuracy is an evaluation target, not a guaranteed result. The
 
 ## Hardware integration
 
-The **model and core audio feature method can be reused**, but a hardware version will need additional software around them. A live program must capture microphone samples, buffer them into five-second clips (or a carefully validated shorter window), convert them to mono 16 kHz audio, run the same feature extraction, and call the saved classifier. It then needs to send the cry decision to the microcontroller or cradle alert/swing logic.
+The **model and core audio feature method can be reused**, but a hardware version will need additional software around them. The `live_monitor.py` desktop/Raspberry Pi screen already captures microphone audio, buffers five-second clips, converts them to mono 16 kHz audio, and calls the saved classifier. To display the result on the cradle's physical LCD, the host still needs a link to the microcontroller (for example, serial or I²C) and controller-side display code. A shorter window would also require validation because the current model was trained with five-second clips.
 
 Whether the trained SVM can run directly depends on the chosen board and runtime. A Raspberry Pi can run the Python/scikit-learn pipeline; a smaller microcontroller may need a converted or reimplemented feature/model pipeline. The live microphone path must be tested on the target device, and the model needs evaluation on recordings from the intended cradle environment before it is used for alerts.
 
