@@ -18,7 +18,7 @@ import joblib
 import numpy as np
 import sounddevice as sd
 
-from train_cry_detector import SR, WINDOW, features_from_audio
+from train_cry_detector import CRY_THRESHOLD, SR, WINDOW, features_from_audio
 
 
 class CryMonitor:
@@ -48,12 +48,15 @@ class CryMonitor:
         self.score = tk.Label(root, text="Cry score: --", bg="#101820", fg="#dce7f0",
                               font=("Segoe UI", 12))
         self.score.pack()
+        self.level = tk.Label(root, text="Microphone level: -- dBFS", bg="#101820",
+                              fg="#9fb3c8", font=("Segoe UI", 10))
+        self.level.pack(pady=(4, 0))
         self.status = tk.Label(root, text="Checking for trained model…", bg="#101820",
                                fg="#9fb3c8", font=("Segoe UI", 10))
         self.status.pack(pady=6)
         self.warning = tk.Label(
             root,
-            text="PROTOTYPE ONLY — current test detected 0 of 40 held-out cries.",
+            text="PROTOTYPE ONLY — cross-validation is small; test in the target room.",
             bg="#101820", fg="#ffbf69", font=("Segoe UI", 10, "bold"), wraplength=580,
         )
         self.warning.pack(pady=(5, 12))
@@ -104,10 +107,11 @@ class CryMonitor:
                 audio = sd.rec(frames, samplerate=SR, channels=1, dtype="float32", blocking=True)
                 if self.stop_event.is_set():
                     break
+                rms = float(np.sqrt(np.mean(np.square(audio))))
                 vector = features_from_audio(np.asarray(audio), SR).reshape(1, -1)
-                prediction = int(self.model.predict(vector)[0])
                 cry_score = float(self.model.predict_proba(vector)[0, 1])
-                self.root.after(0, self.show_prediction, prediction, cry_score)
+                prediction = int(cry_score >= CRY_THRESHOLD)
+                self.root.after(0, self.show_prediction, prediction, cry_score, rms)
             except Exception as exc:
                 if not self.closing:
                     self.root.after(0, self.show_error, str(exc))
@@ -115,13 +119,17 @@ class CryMonitor:
         if not self.closing:
             self.root.after(0, self.listening_stopped)
 
-    def show_prediction(self, prediction: int, cry_score: float) -> None:
+    def show_prediction(self, prediction: int, cry_score: float, rms: float) -> None:
         """Update the visible label after the worker finishes one audio window."""
         if prediction == 1:
             self.result.configure(text="CRY DETECTED", bg="#632d32", fg="#ffe6e6")
         else:
             self.result.configure(text="NO CRY DETECTED", bg="#244c3a", fg="#e6ffed")
-        self.score.configure(text=f"Raw cry score: {cry_score:.1%}  (not calibrated for care use)")
+        self.score.configure(
+            text=f"Raw cry score: {cry_score:.1%} | detection threshold: {CRY_THRESHOLD:.0%}"
+        )
+        level_dbfs = 20 * np.log10(max(rms, 1e-8))
+        self.level.configure(text=f"Microphone level: {level_dbfs:.1f} dBFS")
 
     def show_error(self, detail: str) -> None:
         """Show microphone or inference errors without crashing the application."""

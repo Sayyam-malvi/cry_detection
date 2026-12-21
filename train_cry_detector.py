@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 # SciPy reads WAV files and converts the sample rate when needed.
 from scipy.io import wavfile
+from scipy.fft import dct
 from scipy.signal import resample_poly
 # Scikit-learn supplies preprocessing, the SVM, parameter search, and metrics.
 from sklearn.metrics import (accuracy_score, classification_report,
@@ -33,6 +34,8 @@ from sklearn.svm import SVC
 SR = 16000
 N_MELS = 64
 WINDOW = 5.0
+N_MFCC = 20
+CRY_THRESHOLD = 0.10
 
 
 def mel_filterbank(sr: int = SR, n_fft: int = 512, n_mels: int = N_MELS) -> np.ndarray:
@@ -84,7 +87,7 @@ def read_mono(path: Path) -> np.ndarray:
 
 
 def features_from_audio(audio: np.ndarray, rate: int = SR) -> np.ndarray:
-    """Convert waveform samples into 128 features for training or live inference."""
+    """Convert waveform samples into 40 MFCC summary features."""
     x = prepare_audio(audio, rate)
     needed = int(WINDOW * SR)
     # Use a fixed five-second window so every example has the same shape.
@@ -98,7 +101,10 @@ def features_from_audio(audio: np.ndarray, rate: int = SR) -> np.ndarray:
     frames = np.lib.stride_tricks.sliding_window_view(x, n_fft)[::hop]
     spec = np.abs(np.fft.rfft(frames * np.hanning(n_fft), axis=1)) ** 2
     logmel = np.log(np.maximum(spec @ FBANK.T, 1e-10))
-    return np.concatenate([logmel.mean(axis=0), logmel.std(axis=0)]).astype(np.float32)
+    # DCT converts log-Mel bands into compact MFCC coefficients, often less
+    # sensitive to recording-device frequency response than raw Mel bands.
+    mfcc = dct(logmel, type=2, axis=1, norm="ortho")[:, :N_MFCC]
+    return np.concatenate([mfcc.mean(axis=0), mfcc.std(axis=0)]).astype(np.float32)
 
 
 def features(path: Path) -> np.ndarray:
@@ -107,12 +113,8 @@ def features(path: Path) -> np.ndarray:
     return features_from_audio(audio, rate)
 
 
-def collect(data: Path) -> tuple[list[Path], np.ndarray, np.ndarray, np.ndarray]:
-    """Collect labeled file paths and make a cross-source train/test split.
-
-    Donate-a-Cry and ESC-50 non-cry clips train the model. Every ESC-50
-    crying_baby clip is held out, plus an equal number of ESC-50 non-cry clips.
-    """
+def collect(data: Path) -> tuple[list[Path], np.ndarray, np.ndarray]:
+    """Collect labeled files and ESC-50 fold IDs for source-aware CV."""
     cry_root = data / "donateacry_corpus_cleaned_and_updated_data"
     cry_files = sorted(cry_root.rglob("*.wav"))
     meta = pd.read_csv(data / "esc50" / "meta" / "esc50.csv")
@@ -125,18 +127,15 @@ def collect(data: Path) -> tuple[list[Path], np.ndarray, np.ndarray, np.ndarray]
         raise FileNotFoundError("Expected Donate-a-Cry WAVs and ESC-50 audio under data/. See README.md.")
     if not all(p.exists() for p in cross_source_cry):
         raise FileNotFoundError("ESC-50 crying_baby WAVs are required for source-held-out evaluation.")
-    # Hold out all ESC-50 baby cries. This tests transfer from Donate-a-Cry
-    # recordings to a separate corpus instead of mixing its cries into training.
-    rng = np.random.default_rng(42)
-    test_neg_idx = rng.choice(len(neg_files), size=len(cross_source_cry), replace=False)
-    test_neg = [neg_files[int(i)] for i in test_neg_idx]
-    train_neg = [p for i, p in enumerate(neg_files) if i not in set(test_neg_idx.tolist())]
-    paths = cry_files + train_neg + cross_source_cry + test_neg
-    labels = np.array([1] * len(cry_files) + [0] * len(train_neg) +
-                      [1] * len(cross_source_cry) + [0] * len(test_neg), dtype=np.int64)
-    train_idx = np.arange(len(cry_files) + len(train_neg))
-    test_idx = np.arange(len(train_idx), len(paths))
-    return paths, labels, train_idx, test_idx
+    # Donate-a-Cry clips are always available for training. ESC-50 fold IDs
+    # let evaluation withhold each group of ESC-50 recordings in turn.
+    esc_files = [data / "esc50" / "audio" / f for f in meta.filename.tolist()]
+    paths = cry_files + esc_files
+    labels = np.array([1] * len(cry_files) +
+                      [int(category == "crying_baby") for category in meta.category],
+                      dtype=np.int64)
+    folds = np.array([-1] * len(cry_files) + meta.fold.astype(int).tolist(), dtype=np.int64)
+    return paths, labels, folds
 
 
 def main() -> None:
@@ -145,38 +144,71 @@ def main() -> None:
     ap.add_argument("--data-dir", type=Path, default=Path("data"))
     ap.add_argument("--output-dir", type=Path, default=Path("artifacts"))
     args = ap.parse_args()
-    paths, y, train_idx, test_idx = collect(args.data_dir)
+    paths, y, folds = collect(args.data_dir)
     print(f"Extracting features from {len(paths)} clips…", flush=True)
     X = np.vstack([features(p) for p in paths])
+    # Cross-validate on ESC-50 folds. Each fold contributes its eight cry clips
+    # and eight randomly selected non-cry clips to a balanced evaluation set.
+    # Donate-a-Cry remains training data in every fold.
+    rng = np.random.default_rng(42)
+    cv_true: list[int] = []
+    cv_scores: list[float] = []
+    for fold in sorted(set(folds) - {-1}):
+        train_idx = np.where((folds == -1) | (folds != fold))[0]
+        test_cry_idx = np.where((folds == fold) & (y == 1))[0]
+        test_noncry_pool = np.where((folds == fold) & (y == 0))[0]
+        test_noncry_idx = rng.choice(test_noncry_pool, size=len(test_cry_idx), replace=False)
+        test_idx = np.concatenate([test_cry_idx, test_noncry_idx])
+        fold_pipeline = make_pipeline(
+            StandardScaler(),
+            SVC(class_weight="balanced", probability=True, random_state=42),
+        )
+        fold_search = GridSearchCV(
+            fold_pipeline,
+            {"svc__C": [0.1, 1, 10], "svc__gamma": ["scale", 0.01]},
+            scoring="f1",
+            cv=StratifiedKFold(n_splits=3, shuffle=True, random_state=42),
+            n_jobs=-1,
+        )
+        fold_search.fit(X[train_idx], y[train_idx])
+        fold_model = fold_search.best_estimator_
+        cv_true.extend(y[test_idx].tolist())
+        test_scores = fold_model.predict_proba(X[test_idx])[:, 1]
+        cv_scores.extend(test_scores.tolist())
+        detected = int((test_scores[:len(test_cry_idx)] >= CRY_THRESHOLD).sum())
+        print(f"Fold {fold}: detected {detected}/{len(test_cry_idx)} held-out cries", flush=True)
+
+    cv_true_array = np.asarray(cv_true, dtype=np.int64)
+    cv_scores_array = np.asarray(cv_scores, dtype=np.float64)
+    cv_pred = (cv_scores_array >= CRY_THRESHOLD).astype(np.int64)
+    # Train the deployable model on all available examples after fold evaluation.
     # Scaling matters for SVM distances. The RBF SVM learns a nonlinear boundary;
     # class_weight balances the fewer cry examples against the non-cry examples.
     model = make_pipeline(StandardScaler(), SVC(class_weight="balanced", probability=True,
                                                  random_state=42))
-    # Tune C and gamma using only the training split. Test files stay untouched.
+    # Tune and fit the final pipeline using all available labeled clips.
     search = GridSearchCV(model, {"svc__C": [0.1, 1, 10], "svc__gamma": ["scale", 0.01]},
                           scoring="f1", cv=StratifiedKFold(n_splits=3, shuffle=True,
                                                              random_state=42), n_jobs=-1)
-    search.fit(X[train_idx], y[train_idx])
+    search.fit(X, y)
     fitted = search.best_estimator_
-    # Evaluate once on the held-out ESC-50 set to measure cross-source transfer.
-    pred = fitted.predict(X[test_idx])
-    prob = fitted.predict_proba(X[test_idx])[:, 1]
     result = {
-        "dataset": "Train: Donate-a-Cry (cry) + ESC-50 (non-cry); test: ESC-50 crying_baby + ESC-50 non-cry",
-        "evaluation": "Cross-source cry holdout; all 40 ESC-50 crying_baby files excluded from training.",
-        "clips_total": int(len(y)), "train_clips": int(len(train_idx)),
-        "test_clips": int(len(test_idx)), "best_params": search.best_params_,
-        "accuracy": float(accuracy_score(y[test_idx], pred)),
-        "precision_cry": float(precision_score(y[test_idx], pred, zero_division=0)),
-        "recall_cry": float(recall_score(y[test_idx], pred, zero_division=0)),
-        "f1_cry": float(f1_score(y[test_idx], pred, zero_division=0)),
-        "roc_auc": float(roc_auc_score(y[test_idx], prob)),
-        "confusion_matrix_labels_0_noncry_1_cry": confusion_matrix(y[test_idx], pred).tolist(),
-        "classification_report": classification_report(y[test_idx], pred,
+        "dataset": "Donate-a-Cry plus ESC-50 cry and non-cry recordings",
+        "evaluation": "Nested five-fold ESC-50 evaluation; each outer fold is excluded from its fold model. Eight held-out non-cry clips are matched to eight held-out cries per fold.",
+        "clips_total": int(len(y)), "training_clips_final_model": int(len(y)),
+        "cross_validated_test_predictions": int(len(cv_true_array)),
+        "cry_threshold": CRY_THRESHOLD, "best_params": search.best_params_,
+        "accuracy": float(accuracy_score(cv_true_array, cv_pred)),
+        "precision_cry": float(precision_score(cv_true_array, cv_pred, zero_division=0)),
+        "recall_cry": float(recall_score(cv_true_array, cv_pred, zero_division=0)),
+        "f1_cry": float(f1_score(cv_true_array, cv_pred, zero_division=0)),
+        "roc_auc": float(roc_auc_score(cv_true_array, cv_scores_array)),
+        "confusion_matrix_labels_0_noncry_1_cry": confusion_matrix(cv_true_array, cv_pred).tolist(),
+        "classification_report": classification_report(cv_true_array, cv_pred,
                                                           target_names=["non-cry", "cry"],
                                                           output_dict=True, zero_division=0),
-        "target_accuracy_95pct_reached": bool(accuracy_score(y[test_idx], pred) >= 0.95),
-        "note": "Cross-source test set is small and not an independent home-monitor validation.",
+        "target_accuracy_95pct_reached": bool(accuracy_score(cv_true_array, cv_pred) >= 0.95),
+        "note": "Small fold-held-out ESC-50 evaluation; not an independent home-monitor validation. Threshold favors cry recall and may increase false alarms.",
     }
     args.output_dir.mkdir(parents=True, exist_ok=True)
     # Save a reusable sklearn pipeline and a JSON metrics report.

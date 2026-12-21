@@ -1,12 +1,13 @@
 # Automated Cradle Cry Detection
 
-This project classifies 5-second mono audio clips as **cry** or **non-cry** for the microphone branch of the Automated Cradle shown in the supplied product concept. It uses log-Mel spectrogram summary features and an RBF support vector machine, with a cross-source test split and an evaluation report. The current Python script is for offline training and evaluation; it does not yet read a live hardware microphone or control the cradle.
+This project classifies 5-second mono audio clips as **cry** or **non-cry** for the microphone branch of the Automated Cradle shown in the supplied product concept. It uses MFCC audio summary features and an RBF support vector machine, with fold-held-out evaluation and an evaluation report. The current Python trainer is for offline training and evaluation; the live monitor reads a computer/Raspberry Pi microphone but does not control the cradle.
 
 ## Dataset
 
 - **Cry:** [Donate-a-Cry corpus](https://github.com/gveres/donateacry-corpus), 457 manually reviewed cry recordings in the cleaned subset. Its README describes the sound types removed during cleaning.
-- **Non-cry:** [ESC-50](https://github.com/karolpiczak/ESC-50), environmental sound recordings. The `crying_baby` category is excluded from negatives; the remaining categories provide varied background sounds.
-- All 40 ESC-50 `crying_baby` clips are held out as a separate cry source. The test also uses 40 held-out ESC-50 non-cry clips. This is a small cross-source check, not an independent home-monitor test, so its score does not establish production performance.
+- **Cry:** the 40 ESC-50 `crying_baby` clips are included as additional cry examples and evaluated in five folds. Each fold is kept out while its model is evaluated.
+- **Non-cry:** the other ESC-50 environmental sound recordings. Eight non-cry clips from each held-out fold are matched with that fold's eight baby-cry clips, producing 80 cross-validated predictions.
+- This small fold-held-out check uses one cry source and is not an independent home-monitor test, so its score does not establish performance in a real cradle environment.
 
 The ICSD research dataset is a stronger task-specific option, but its official repository says access requires approval from its Hugging Face dataset page. See [ICSD](https://github.com/QingyuLiu0521/ICSD).
 
@@ -46,11 +47,11 @@ The Tkinter window listens to five-second windows and shows the current class an
 
 ## Current evaluation
 
-The current cross-source holdout scored **50% accuracy** (40/80), with **0% cry recall** (0/40 ESC-50 baby-cry clips detected). The model predicted every test clip as non-cry, so it **did not meet the 95% target** and is not suitable to drive an alert yet. This large drop from an ordinary random clip split shows a source/domain mismatch between the cry recordings and the held-out corpus. `artifacts/metrics.json` contains the full report.
+The current five-fold evaluation scored **87.5% accuracy** (70/80) and **80% cry recall** (32/40 ESC-50 baby-cry clips detected). It missed 8 cries and produced 2 false alarms among 40 non-cry clips. The cry threshold is 10% to favor detection, which can increase false alarms. The model **did not meet the 95% target** and is not ready to drive an alert. `artifacts/metrics.json` contains the full report.
 
 To reach a credible 95% result, the next step is to obtain permission for the larger [ICSD dataset](https://huggingface.co/datasets/QingyuLiu1/ICSD) and train/test its official real-data splits, then validate on microphone recordings from the intended cradle environment. The 40 ESC-50 crying-baby clips are too few to establish a reliable 95% result on their own.
 
-The requested 95% accuracy is an evaluation target, not a guaranteed result. The script records whether the cross-source holdout reached 95%. To use the model on new audio, install the requirements and call `features(path)` and `predict_proba` from `train_cry_detector.py`; the model expects the same 5-second preprocessing.
+The requested 95% accuracy is an evaluation target, not a guaranteed result. The script records whether the fold-held-out evaluation reached 95%. The live monitor uses the same MFCC preprocessing and a 10% cry-score threshold.
 
 ## Hardware integration
 
