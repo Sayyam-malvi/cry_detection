@@ -12,7 +12,11 @@ import argparse
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import messagebox
+
+try:
+    import winsound
+except ImportError:  # Linux/macOS fallback uses Tk's default bell.
+    winsound = None
 
 import joblib
 import numpy as np
@@ -31,6 +35,7 @@ class CryMonitor:
         self.stop_event = threading.Event()
         self.worker: threading.Thread | None = None
         self.closing = False
+        self.alert_active = False
 
         root.title("Automated Cradle | Cry Detection Monitor")
         root.geometry("640x400")
@@ -123,13 +128,28 @@ class CryMonitor:
         """Update the visible label after the worker finishes one audio window."""
         if prediction == 1:
             self.result.configure(text="CRY DETECTED", bg="#632d32", fg="#ffe6e6")
+            if not self.alert_active:
+                self.play_alert()
+            self.alert_active = True
         else:
             self.result.configure(text="NO CRY DETECTED", bg="#244c3a", fg="#e6ffed")
+            self.alert_active = False
         self.score.configure(
             text=f"Raw cry score: {cry_score:.1%} | detection threshold: {CRY_THRESHOLD:.0%}"
         )
         level_dbfs = 20 * np.log10(max(rms, 1e-8))
         self.level.configure(text=f"Microphone level: {level_dbfs:.1f} dBFS")
+
+    def play_alert(self) -> None:
+        """Play one system notification sound when a cry is first detected."""
+        try:
+            if winsound is not None:
+                winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+            else:
+                self.root.bell()
+        except Exception:
+            # Keep the UI usable if the operating system blocks its sound device.
+            self.root.bell()
 
     def show_error(self, detail: str) -> None:
         """Show microphone or inference errors without crashing the application."""

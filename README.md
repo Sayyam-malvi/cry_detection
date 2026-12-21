@@ -43,7 +43,7 @@ After training the model and connecting a microphone to the computer or Raspberr
 python live_monitor.py
 ```
 
-The Tkinter window listens to five-second windows and shows the current class and raw cry score. It includes a prototype warning because the current model did not detect held-out cries. The screen is a host-side demo; it does not yet send decisions to an Arduino or the cradle LCD.
+The Tkinter window listens to five-second windows and shows the current class, raw cry score, and microphone level. When the output changes from non-cry to cry, it plays one system notification sound; another sound can play after a non-cry window re-arms the alert. It includes a prototype warning because the classifier can still miss cries and produce false alarms. The screen and beep are host-side demo behavior; the app does not yet send decisions to an Arduino, cradle buzzer, or LCD.
 
 ## Current evaluation
 
