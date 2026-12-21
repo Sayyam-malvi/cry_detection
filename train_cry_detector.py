@@ -1,7 +1,11 @@
-"""Train and evaluate a cry / non-cry classifier on Donate-a-Cry + ESC-50.
+"""Train and evaluate an offline baby-cry / non-cry audio classifier.
 
 Usage: python train_cry_detector.py --data-dir data --output-dir artifacts
 Requires scipy, numpy, pandas, scikit-learn, joblib.
+
+This script trains and evaluates the model from saved WAV files. Hardware
+integration will need a separate live-audio loop that uses the same sample
+rate, clip length, and feature extraction before calling the saved classifier.
 """
 from __future__ import annotations
 
@@ -10,10 +14,14 @@ import json
 from pathlib import Path
 
 import joblib
+# NumPy handles waveform arrays, spectrogram operations, and feature vectors.
 import numpy as np
+# Pandas reads ESC-50's CSV file list and sound labels.
 import pandas as pd
+# SciPy reads WAV files and converts the sample rate when needed.
 from scipy.io import wavfile
 from scipy.signal import resample_poly
+# Scikit-learn supplies preprocessing, the SVM, parameter search, and metrics.
 from sklearn.metrics import (accuracy_score, classification_report,
                              confusion_matrix, f1_score, precision_score,
                              recall_score, roc_auc_score)
@@ -28,6 +36,7 @@ WINDOW = 5.0
 
 
 def mel_filterbank(sr: int = SR, n_fft: int = 512, n_mels: int = N_MELS) -> np.ndarray:
+    """Build triangular filters that combine FFT bins into Mel frequency bands."""
     hz_to_mel = lambda x: 2595.0 * np.log10(1.0 + x / 700.0)
     mel_to_hz = lambda x: 700.0 * (10.0 ** (x / 2595.0) - 1.0)
     edges = mel_to_hz(np.linspace(hz_to_mel(0), hz_to_mel(sr / 2), n_mels + 2))
@@ -48,7 +57,9 @@ FBANK = mel_filterbank()
 
 
 def read_mono(path: Path) -> np.ndarray:
+    """Read one WAV file and normalize it to mono floating-point audio at 16 kHz."""
     rate, audio = wavfile.read(path)
+    # Average channels so stereo and mono files use the same feature pipeline.
     if audio.ndim > 1:
         audio = audio.mean(axis=1)
     if np.issubdtype(audio.dtype, np.integer):
@@ -60,6 +71,7 @@ def read_mono(path: Path) -> np.ndarray:
         if peak > 1:
             audio /= peak
     if rate != SR:
+        # Resample by an exact rational ratio to avoid unnecessary drift.
         from math import gcd
         divisor = gcd(rate, SR)
         audio = resample_poly(audio, SR // divisor, rate // divisor).astype(np.float32)
@@ -67,13 +79,16 @@ def read_mono(path: Path) -> np.ndarray:
 
 
 def features(path: Path) -> np.ndarray:
+    """Convert one audio file into 128 summary features (64 means + 64 stds)."""
     x = read_mono(path)
     needed = int(WINDOW * SR)
+    # Use a fixed five-second window so every example has the same shape.
     if len(x) < needed:
         x = np.pad(x, (0, needed - len(x)))
     else:
         x = x[:needed]
-    # 32 ms frames, 16 ms hop. Log-mel mean/std give a small CPU model.
+    # 512 samples is 32 ms at 16 kHz; a 256-sample hop advances 16 ms.
+    # The FFT gives a spectrum for each frame, and the Mel bank groups bins.
     n_fft, hop = 512, 256
     frames = np.lib.stride_tricks.sliding_window_view(x, n_fft)[::hop]
     spec = np.abs(np.fft.rfft(frames * np.hanning(n_fft), axis=1)) ** 2
@@ -82,6 +97,11 @@ def features(path: Path) -> np.ndarray:
 
 
 def collect(data: Path) -> tuple[list[Path], np.ndarray, np.ndarray, np.ndarray]:
+    """Collect labeled file paths and make a cross-source train/test split.
+
+    Donate-a-Cry and ESC-50 non-cry clips train the model. Every ESC-50
+    crying_baby clip is held out, plus an equal number of ESC-50 non-cry clips.
+    """
     cry_root = data / "donateacry_corpus_cleaned_and_updated_data"
     cry_files = sorted(cry_root.rglob("*.wav"))
     meta = pd.read_csv(data / "esc50" / "meta" / "esc50.csv")
@@ -95,7 +115,7 @@ def collect(data: Path) -> tuple[list[Path], np.ndarray, np.ndarray, np.ndarray]
     if not all(p.exists() for p in cross_source_cry):
         raise FileNotFoundError("ESC-50 crying_baby WAVs are required for source-held-out evaluation.")
     # Hold out all ESC-50 baby cries. This tests transfer from Donate-a-Cry
-    # recordings to a separate corpus and prevents an easy same-source split.
+    # recordings to a separate corpus instead of mixing its cries into training.
     rng = np.random.default_rng(42)
     test_neg_idx = rng.choice(len(neg_files), size=len(cross_source_cry), replace=False)
     test_neg = [neg_files[int(i)] for i in test_neg_idx]
@@ -109,6 +129,7 @@ def collect(data: Path) -> tuple[list[Path], np.ndarray, np.ndarray, np.ndarray]
 
 
 def main() -> None:
+    """Run feature extraction, model tuning, testing, and artifact saving."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-dir", type=Path, default=Path("data"))
     ap.add_argument("--output-dir", type=Path, default=Path("artifacts"))
@@ -116,13 +137,17 @@ def main() -> None:
     paths, y, train_idx, test_idx = collect(args.data_dir)
     print(f"Extracting features from {len(paths)} clips…", flush=True)
     X = np.vstack([features(p) for p in paths])
+    # Scaling matters for SVM distances. The RBF SVM learns a nonlinear boundary;
+    # class_weight balances the fewer cry examples against the non-cry examples.
     model = make_pipeline(StandardScaler(), SVC(class_weight="balanced", probability=True,
                                                  random_state=42))
+    # Tune C and gamma using only the training split. Test files stay untouched.
     search = GridSearchCV(model, {"svc__C": [0.1, 1, 10], "svc__gamma": ["scale", 0.01]},
                           scoring="f1", cv=StratifiedKFold(n_splits=3, shuffle=True,
                                                              random_state=42), n_jobs=-1)
     search.fit(X[train_idx], y[train_idx])
     fitted = search.best_estimator_
+    # Evaluate once on the held-out ESC-50 set to measure cross-source transfer.
     pred = fitted.predict(X[test_idx])
     prob = fitted.predict_proba(X[test_idx])[:, 1]
     result = {
@@ -143,6 +168,7 @@ def main() -> None:
         "note": "Cross-source test set is small and not an independent home-monitor validation.",
     }
     args.output_dir.mkdir(parents=True, exist_ok=True)
+    # Save a reusable sklearn pipeline and a JSON metrics report.
     joblib.dump(fitted, args.output_dir / "cry_detector.joblib")
     (args.output_dir / "metrics.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(json.dumps({k: v for k, v in result.items() if k != "classification_report"}, indent=2))

@@ -1,6 +1,6 @@
 # Automated Cradle Cry Detection
 
-This project classifies 5-second mono audio clips as **cry** or **non-cry** for the microphone branch of the Automated Cradle shown in the supplied product concept. It uses log-Mel spectrogram summary features and an RBF support vector machine, with grouped train/test splitting and an evaluation report.
+This project classifies 5-second mono audio clips as **cry** or **non-cry** for the microphone branch of the Automated Cradle shown in the supplied product concept. It uses log-Mel spectrogram summary features and an RBF support vector machine, with a cross-source test split and an evaluation report. The current Python script is for offline training and evaluation; it does not yet read a live hardware microphone or control the cradle.
 
 ## Dataset
 
@@ -41,6 +41,12 @@ The current cross-source holdout scored **50% accuracy** (40/80), with **0% cry 
 To reach a credible 95% result, the next step is to obtain permission for the larger [ICSD dataset](https://huggingface.co/datasets/QingyuLiu1/ICSD) and train/test its official real-data splits, then validate on microphone recordings from the intended cradle environment. The 40 ESC-50 crying-baby clips are too few to establish a reliable 95% result on their own.
 
 The requested 95% accuracy is an evaluation target, not a guaranteed result. The script records whether the cross-source holdout reached 95%. To use the model on new audio, install the requirements and call `features(path)` and `predict_proba` from `train_cry_detector.py`; the model expects the same 5-second preprocessing.
+
+## Hardware integration
+
+The **model and core audio feature method can be reused**, but a hardware version will need additional software around them. A live program must capture microphone samples, buffer them into five-second clips (or a carefully validated shorter window), convert them to mono 16 kHz audio, run the same feature extraction, and call the saved classifier. It then needs to send the cry decision to the microcontroller or cradle alert/swing logic.
+
+Whether the trained SVM can run directly depends on the chosen board and runtime. A Raspberry Pi can run the Python/scikit-learn pipeline; a smaller microcontroller may need a converted or reimplemented feature/model pipeline. The live microphone path must be tested on the target device, and the model needs evaluation on recordings from the intended cradle environment before it is used for alerts.
 
 ## Dataset attribution
 
