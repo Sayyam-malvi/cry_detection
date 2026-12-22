@@ -74,3 +74,15 @@ Whether the trained SVM can run directly depends on the chosen board and runtime
 ## Dataset attribution
 
 Donate-a-Cry states that its data is released under ODbL and contains third-party recordings. ESC-50 is distributed under CC BY-NC 3.0. Review the source licenses before redistributing the audio or using this project commercially. The model and metrics can be shared separately from the audio files.
+
+## Fresh models from the supplied datasets
+
+`train_supplied_datasets.py` builds a new cry/non-cry model and an eight-category cry-type model using only the project folders `Dataset/` and `Baby Cry Sence Dataset/`. It does not train on the older ESC-50 or Donate-a-Cry folders. Run it with:
+
+```powershell
+python train_supplied_datasets.py --project-dir . --output-dir artifacts/supplied_datasets
+```
+
+The current binary WAV evaluation reached **100% accuracy** across grouped five-fold cross-validation on 741 WAVs (525 cry and 216 non-cry). The 457 cry files that also occur in the type dataset were joined by original recording UUID; numeric filename IDs were also grouped so paired cry/non-cry names stay in one fold. This result applies to these WAV files and their labels. It is not proof of 100% accuracy on new microphones, homes, babies, or the cradle, especially because file types and sources vary. All 148 OGG files were excluded because the current environment has no OGG decoder.
+
+For cry type, the best of three evaluated candidates was ExtraTrees at **79.7% accuracy**, **31.6% balanced accuracy**, and **0.335 macro-F1** under three-fold UUID-grouped evaluation. It did not reach 95%; the majority `hungry` category has 382 clips, while `cold_hot` has only 7. A high plain accuracy therefore overstates performance across all eight types. The trained candidates and full confusion matrices are saved under `artifacts/supplied_datasets/`. These new models use 50 audio summary features; they are separate offline artifacts and are not yet connected to `live_monitor.py`.
