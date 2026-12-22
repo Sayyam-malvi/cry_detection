@@ -23,6 +23,7 @@ import numpy as np
 import sounddevice as sd
 
 from train_cry_detector import CRY_THRESHOLD, SR, WINDOW, features_from_audio
+from cry_analyzer import analyze_intensity
 
 try:
     import torch
@@ -71,6 +72,9 @@ class CryMonitor:
         self.level = tk.Label(root, text="Microphone level: -- dBFS", bg="#101820",
                               fg="#9fb3c8", font=("Segoe UI", 10))
         self.level.pack(pady=(4, 0))
+        self.intensity = tk.Label(root, text="Cry intensity: --", bg="#101820",
+                                  fg="#9fb3c8", font=("Segoe UI", 10))
+        self.intensity.pack()
         self.status = tk.Label(root, text="Checking for trained model…", bg="#101820",
                                fg="#9fb3c8", font=("Segoe UI", 10))
         self.status.pack(pady=6)
@@ -142,8 +146,10 @@ class CryMonitor:
                     break
                 rms = float(np.sqrt(np.mean(np.square(audio))))
                 cry_score = self.score_audio(np.asarray(audio))
+                intensity = analyze_intensity(np.asarray(audio).reshape(-1))
                 prediction = int(cry_score >= self.active_threshold())
-                self.root.after(0, self.show_prediction, prediction, cry_score, rms)
+                self.root.after(0, self.show_prediction, prediction, cry_score,
+                                rms, intensity)
             except Exception as exc:
                 if not self.closing:
                     self.root.after(0, self.show_error, str(exc))
@@ -164,7 +170,8 @@ class CryMonitor:
         vector = features_from_audio(audio, SR).reshape(1, -1)
         return float(self.model.predict_proba(vector)[0, 1])
 
-    def show_prediction(self, prediction: int, cry_score: float, rms: float) -> None:
+    def show_prediction(self, prediction: int, cry_score: float, rms: float,
+                        intensity: dict | None = None) -> None:
         """Update the visible label after the worker finishes one audio window."""
         threshold = self.active_threshold()
         if cry_score >= threshold:
@@ -189,6 +196,13 @@ class CryMonitor:
         )
         level_dbfs = 20 * np.log10(max(rms, 1e-8))
         self.level.configure(text=f"Microphone level: {level_dbfs:.1f} dBFS")
+        if intensity is not None and intensity.get("grade") != "UNKNOWN":
+            self.intensity.configure(
+                text=f"Cry intensity: {intensity['grade']} "
+                     f"({intensity['rms_dbfs']:.0f} dBFS, "
+                     f"pitch {intensity['pitch_hz']:.0f} Hz)")
+        else:
+            self.intensity.configure(text="Cry intensity: --")
 
     def play_alert(self) -> None:
         """Play one system notification sound when a cry is first detected."""

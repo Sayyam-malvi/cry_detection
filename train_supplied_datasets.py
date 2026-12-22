@@ -317,6 +317,8 @@ def main():
     parser.add_argument("--output-dir", type=Path, default=Path("artifacts/supplied_datasets"))
     parser.add_argument("--include-enes", action="store_true",
                         help="include the extracted parent-labeled EnesBabyCries subset")
+    parser.add_argument("--classes", type=str, default=None,
+                        help="comma-separated subset of cry-type labels to keep")
     args = parser.parse_args()
     type_root = args.project_dir / "Baby Cry Sence Dataset"
     binary_root = args.project_dir / "Dataset"
@@ -324,6 +326,13 @@ def main():
     extra_root = args.project_dir / "data_collection" / "recordings"
     type_paths, type_y, type_groups = load_type_data(
         type_root, include_enes=args.include_enes, extra_root=extra_root)
+    if args.classes:
+        allowed = set(args.classes.split(","))
+        mask = np.isin(type_y, list(allowed))
+        type_paths = [p for p, keep in zip(type_paths, mask) if keep]
+        type_y = type_y[mask]
+        type_groups = type_groups[mask]
+        print(f"Keeping {len(type_paths)} clips in classes: {sorted(allowed)}", flush=True)
     binary_paths, binary_y, binary_groups, skipped_ogg = load_binary_data(binary_root, type_root)
     print(f"Using supplied datasets only: {len(type_paths)} type WAVs; {len(binary_paths)} binary WAVs; {skipped_ogg} OGG files skipped.", flush=True)
 
