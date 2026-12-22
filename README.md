@@ -77,12 +77,26 @@ Donate-a-Cry states that its data is released under ODbL and contains third-part
 
 ## Fresh models from the supplied datasets
 
-`train_supplied_datasets.py` builds a new cry/non-cry model and an eight-category cry-type model using only the project folders `Dataset/` and `Baby Cry Sence Dataset/`. It does not train on the older ESC-50 or Donate-a-Cry folders. Run it with:
+`train_supplied_datasets.py` builds a cry/non-cry model and an eight-category cry-type model from `Dataset/` and `Baby Cry Sence Dataset/`. By default it excludes the older ESC-50 and Donate-a-Cry folders and the optional EnesBabyCries merge. Run the supplied-data baseline with:
 
 ```powershell
-python train_supplied_datasets.py --project-dir . --output-dir artifacts/supplied_datasets
+python train_supplied_datasets.py --project-dir . --output-dir artifacts/supplied_datasets/base
 ```
 
-The current binary WAV evaluation reached **100% accuracy** across grouped five-fold cross-validation on 741 WAVs (525 cry and 216 non-cry). The 457 cry files that also occur in the type dataset were joined by original recording UUID; numeric filename IDs were also grouped so paired cry/non-cry names stay in one fold. This result applies to these WAV files and their labels. It is not proof of 100% accuracy on new microphones, homes, babies, or the cradle, especially because file types and sources vary. All 148 OGG files were excluded because the current environment has no OGG decoder.
+The current binary WAV evaluation reached **100% accuracy** across grouped five-fold cross-validation on 741 WAVs (525 cry and 216 non-cry). The 457 cry files shared with the type dataset were grouped by original recording UUID; numeric filename IDs were also grouped so paired cry/non-cry names stay in one fold. This score applies to these WAV files and labels; it is not a guarantee on new cradle recordings. All 148 OGG files were excluded because no OGG decoder was available.
 
-For cry type, the best exploratory candidate was a temporal SVM with training-fold oversampling: **79.9% accuracy**, **33.3% balanced accuracy**, and **0.346 macro-F1** under three-fold UUID-grouped evaluation. The candidate was selected among several models on those same folds, so this score is exploratory and needs a fresh independent test set. It did not reach 95%; the majority `hungry` category has 382 clips, while `cold_hot` has only 7. A high plain accuracy therefore overstates performance across all eight types. The trained candidates and full confusion matrices are saved under `artifacts/supplied_datasets/`. These new models use 50 global audio features, with temporal candidates adding MFCC statistics across four regions of the full seven seconds; they are separate offline artifacts and are not yet connected to `live_monitor.py`.
+For the eight cry types, the supplied-data baseline's best accuracy candidate scored **79.3% accuracy**, **29.2% balanced accuracy**, and **0.318 macro-F1** under three-fold grouped evaluation (511 unique WAVs after exact-duplicate removal). It did not reach 95%. The high hungry count means plain accuracy alone hides poor minority-class recognition. The model uses MFCC and spectral summary features; temporal candidates add MFCC statistics over four regions of the full seven seconds. The artifacts are separate from `live_monitor.py`, which has not been adapted to their 50- or 210-feature inputs.
+
+## Optional EnesBabyCries merge
+
+The public [EnesBabyCries OSF project](https://osf.io/ru7na/) has parent-reported cause labels and audio from multiple babies. The project metadata contains many rows, but only three labels map directly to the existing classes: `hunger` to `hungry`, `discomfort` to `discomfort`, and `loneliness` to `lonely`. The labels do not provide equivalent examples for belly pain, burping, cold/hot, scared, or tired; pain, other, and unknown labels are excluded rather than guessed. The dataset is described in the [published study](https://pmc.ncbi.nlm.nih.gov/articles/PMC11332224/).
+
+This project downloaded and merged 1,000 parent-labeled WAVs for each of those three classes, sampled across 23–24 baby IDs and deduplicated against the supplied clips. Audio stays local under `data/enesbabycries/`, which is ignored by Git. To reproduce the merge:
+
+```powershell
+python download_enes_audio.py --project-dir .
+python merge_enesbabycries.py --project-dir . --per-class 1000
+python train_supplied_datasets.py --project-dir . --include-enes --output-dir artifacts/supplied_datasets/enes_merged
+```
+
+The merged evaluation contains 3,511 unique clips. Its best accuracy candidate scored **39.3% accuracy**; the best macro-F1 candidate scored **38.8% accuracy**, **29.9% balanced accuracy**, and **0.310 macro-F1**. This lower accuracy is measured on a much more balanced test mix than the supplied-only baseline, so the two accuracy values are not directly comparable. The merged test still does not approach 95%; the source and labeling differences require further study. The evaluation groups by infant ID for EnesBabyCries and by recording UUID for the supplied set. Model selection is exploratory, since candidates were compared on the same folds.

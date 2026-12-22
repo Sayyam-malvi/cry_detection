@@ -42,14 +42,33 @@ def digest(path: Path) -> str:
     return h.hexdigest()
 
 
-def load_type_data(root: Path):
+def load_type_data(root: Path, include_enes: bool = False):
     paths, labels, groups = [], [], []
+    seen_hashes = set()
     for folder in sorted(p for p in root.iterdir() if p.is_dir()):
         for path in sorted(folder.glob("*.wav")):
+            digest_value = digest(path)
+            if digest_value in seen_hashes:
+                continue
+            seen_hashes.add(digest_value)
             paths.append(path)
             labels.append(folder.name)
             # UUID prefix identifies related Donate-a-Cry clips from one baby.
             groups.append(path.stem[:36].lower())
+
+    # Optionally add the three directly mappable parent-reported labels.
+    enes_root = root.parent / "data" / "enesbabycries" / "merged_samples"
+    if include_enes and enes_root.is_dir():
+        for folder in sorted(p for p in enes_root.iterdir() if p.is_dir()):
+            for baby_dir in sorted(p for p in folder.iterdir() if p.is_dir()):
+                for path in sorted(baby_dir.glob("*.wav")):
+                    digest_value = digest(path)
+                    if digest_value in seen_hashes:
+                        continue
+                    seen_hashes.add(digest_value)
+                    paths.append(path)
+                    labels.append(folder.name)
+                    groups.append(f"enes:{baby_dir.name}")
     if not paths:
         raise FileNotFoundError(f"No WAV clips found under {root}")
     return paths, np.asarray(labels), np.asarray(groups)
@@ -247,10 +266,14 @@ def evaluate_types(paths, y, groups):
     else:
         final_type = final_prototype.fit(final_X, y)
     return {
-        "dataset": "supplied Baby Cry Sence Dataset class folders (WAV files)",
+        "dataset": "supplied Baby Cry Sence Dataset plus mapped EnesBabyCries WAV subset when present",
         "clips": int(len(y)),
         "class_counts": {c: int(np.sum(y == c)) for c in classes},
         "recording_groups": int(len(set(groups.tolist()))),
+        "source_counts": {
+            "Baby Cry Sence Dataset": int(sum("merged_samples" not in p.parts for p in paths)),
+            "EnesBabyCries": int(sum("merged_samples" in p.parts for p in paths)),
+        },
         "evaluation": "3-fold StratifiedGroupKFold by filename UUID; largest possible fold count because cold_hot has three independent UUID groups",
         "saved_candidate": selected,
         "features": "global MFCC summary, with temporal candidates adding MFCC mean/std for four regions across seven seconds",
@@ -262,11 +285,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--project-dir", type=Path, default=Path("."))
     parser.add_argument("--output-dir", type=Path, default=Path("artifacts/supplied_datasets"))
+    parser.add_argument("--include-enes", action="store_true",
+                        help="include the extracted parent-labeled EnesBabyCries subset")
     args = parser.parse_args()
     type_root = args.project_dir / "Baby Cry Sence Dataset"
     binary_root = args.project_dir / "Dataset"
 
-    type_paths, type_y, type_groups = load_type_data(type_root)
+    type_paths, type_y, type_groups = load_type_data(type_root, include_enes=args.include_enes)
     binary_paths, binary_y, binary_groups, skipped_ogg = load_binary_data(binary_root, type_root)
     print(f"Using supplied datasets only: {len(type_paths)} type WAVs; {len(binary_paths)} binary WAVs; {skipped_ogg} OGG files skipped.", flush=True)
 
