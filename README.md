@@ -53,6 +53,18 @@ To reach a credible 95% result, the next step is to obtain permission for the la
 
 The requested 95% accuracy is an evaluation target, not a guaranteed result. The script records whether the fold-held-out evaluation reached 95%. The live monitor uses the same MFCC preprocessing and a 10% cry-score threshold.
 
+## Cry-reason experiment (research baseline)
+
+`train_cry_reasons.py` is a separate, offline five-class experiment. It predicts the caregiver-assigned Donate-a-Cry categories `belly_pain`, `burping`, `discomfort`, `hungry`, and `tired`; these are weakly labeled suspected reasons, not verified causes. The corpus has only 457 clips across 221 recording groups and is highly imbalanced (382 hungry, but only 8 burping). There is no official anger class, and `discomfort` must not be relabeled as anger. “Food” can be described as the dataset's `hungry` label.
+
+The model uses 50 audio summary features (MFCC statistics plus energy, zero-crossing and spectral statistics) and an RBF SVM. Five-fold grouped evaluation keeps clips from the same recording-app UUID together. Current results: **79.9% accuracy**, but only **19.1% balanced accuracy** and **0.178 macro-F1**. The high plain accuracy mostly reflects the majority `hungry` class; the model failed to identify the four minority classes in held-out folds. It is not suitable for displaying a cry reason in the live cradle screen, and it did not meet the 95% target. The detailed results are written to `artifacts/cry_reason_metrics.json` when the script is run.
+
+```powershell
+python train_cry_reasons.py --data-dir data --output-dir artifacts
+```
+
+For a larger binary cry/non-cry dataset, the official [HomeBank deBarbaro Cry Corpus](https://talkbank.org/homebank/access/Password/deBarbaroCry.html) is relevant: it contains 44,129 five-second segments from 22 infants, with cry/fuss versus non-cry labels. Access is gated by a usage survey and membership and includes data-use conditions. The project has not downloaded or trained on it. The user must apply through the [official access survey](https://docs.google.com/forms/d/1CaGGMRwyltQD-tglIwtaZmegS2twr_QGKxev7LW1bdQ/viewform?edit_requested=true) and supply the permitted files before it can be evaluated. It does not contain cry-reason labels, so it cannot solve the five-class task.
+
 ## Hardware integration
 
 The **model and core audio feature method can be reused**, but a hardware version will need additional software around them. The `live_monitor.py` desktop/Raspberry Pi screen already captures microphone audio, buffers five-second clips, converts them to mono 16 kHz audio, and calls the saved classifier. To display the result on the cradle's physical LCD, the host still needs a link to the microcontroller (for example, serial or I²C) and controller-side display code. A shorter window would also require validation because the current model was trained with five-second clips.
