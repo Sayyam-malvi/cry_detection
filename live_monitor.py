@@ -24,18 +24,33 @@ import sounddevice as sd
 
 from train_cry_detector import CRY_THRESHOLD, SR, WINDOW, features_from_audio
 
+try:
+    import torch
+    from train_cry_cnn import CryCNN, logmel_spectrogram
+except ImportError:  # torch optional: fall back to the joblib SVM pipeline
+    torch = None
+    CryCNN = None
+    logmel_spectrogram = None
+
+CONFIRM_WINDOWS = 2  # consecutive cry-scored windows required before alerting
+
 
 class CryMonitor:
     """Small Tkinter UI that displays predictions from live microphone audio."""
 
-    def __init__(self, root: tk.Tk, model_path: Path) -> None:
+    def __init__(self, root: tk.Tk, model_path: Path,
+                 cnn_path: Path | None = None) -> None:
         self.root = root
         self.model_path = model_path
+        self.cnn_path = cnn_path
         self.model = None
         self.stop_event = threading.Event()
         self.worker: threading.Thread | None = None
         self.closing = False
         self.alert_active = False
+        self.cry_streak = 0
+        self.cnn_model = None
+        self.cnn_threshold = CRY_THRESHOLD
 
         root.title("Automated Cradle | Cry Detection Monitor")
         root.geometry("640x400")
@@ -77,7 +92,20 @@ class CryMonitor:
         tk.Label(root, text="Analyzes 5-second microphone windows at 16 kHz",
                  bg="#101820", fg="#74899b", font=("Segoe UI", 9)).pack(pady=14)
 
-        if model_path.exists():
+        if cnn_path is not None and cnn_path.exists() and torch is not None:
+            try:
+                checkpoint = torch.load(cnn_path, map_location="cpu", weights_only=True)
+                self.cnn_model = CryCNN()
+                self.cnn_model.load_state_dict(checkpoint["state_dict"])
+                self.cnn_model.eval()
+                self.cnn_threshold = float(checkpoint.get("threshold", 0.5))
+                self.model = True  # marker: a classifier is available
+                self.status.configure(
+                    text=f"Model loaded: {cnn_path} (CNN)", fg="#8bd49c")
+            except Exception as exc:
+                self.status.configure(text=f"Could not load CNN model: {exc}", fg="#ff7b72")
+                self.start_button.configure(state=tk.DISABLED)
+        elif model_path.exists():
             try:
                 self.model = joblib.load(model_path)
                 self.status.configure(text=f"Model loaded: {model_path}", fg="#8bd49c")
@@ -113,9 +141,8 @@ class CryMonitor:
                 if self.stop_event.is_set():
                     break
                 rms = float(np.sqrt(np.mean(np.square(audio))))
-                vector = features_from_audio(np.asarray(audio), SR).reshape(1, -1)
-                cry_score = float(self.model.predict_proba(vector)[0, 1])
-                prediction = int(cry_score >= CRY_THRESHOLD)
+                cry_score = self.score_audio(np.asarray(audio))
+                prediction = int(cry_score >= self.active_threshold())
                 self.root.after(0, self.show_prediction, prediction, cry_score, rms)
             except Exception as exc:
                 if not self.closing:
@@ -124,18 +151,41 @@ class CryMonitor:
         if not self.closing:
             self.root.after(0, self.listening_stopped)
 
+    def active_threshold(self) -> float:
+        return self.cnn_threshold if self.cnn_model is not None else CRY_THRESHOLD
+
+    def score_audio(self, audio: np.ndarray) -> float:
+        """Return the cry probability for one five-second mono clip."""
+        if self.cnn_model is not None:
+            spec = logmel_spectrogram(audio, SR)
+            xb = torch.from_numpy(spec[None, None]).float()
+            with torch.no_grad():
+                return float(torch.sigmoid(self.cnn_model(xb))[0])
+        vector = features_from_audio(audio, SR).reshape(1, -1)
+        return float(self.model.predict_proba(vector)[0, 1])
+
     def show_prediction(self, prediction: int, cry_score: float, rms: float) -> None:
         """Update the visible label after the worker finishes one audio window."""
-        if prediction == 1:
+        threshold = self.active_threshold()
+        if cry_score >= threshold:
+            self.cry_streak += 1
+        else:
+            self.cry_streak = 0
+        confirmed = self.cry_streak >= CONFIRM_WINDOWS
+        if confirmed:
             self.result.configure(text="CRY DETECTED", bg="#632d32", fg="#ffe6e6")
             if not self.alert_active:
                 self.play_alert()
             self.alert_active = True
+        elif self.cry_streak == 1:
+            self.result.configure(text="POSSIBLE CRY", bg="#4d3a1e", fg="#ffe9c9")
+            self.alert_active = False
         else:
             self.result.configure(text="NO CRY DETECTED", bg="#244c3a", fg="#e6ffed")
             self.alert_active = False
+        streak_note = f" | streak {self.cry_streak}/{CONFIRM_WINDOWS}" if self.cry_streak else ""
         self.score.configure(
-            text=f"Raw cry score: {cry_score:.1%} | detection threshold: {CRY_THRESHOLD:.0%}"
+            text=f"Cry score: {cry_score:.1%} | threshold: {threshold:.0%}{streak_note}"
         )
         level_dbfs = 20 * np.log10(max(rms, 1e-8))
         self.level.configure(text=f"Microphone level: {level_dbfs:.1f} dBFS")
@@ -181,10 +231,12 @@ class CryMonitor:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Show live baby-cry classification on screen.")
     parser.add_argument("--model", type=Path, default=Path("artifacts/cry_detector.joblib"),
-                        help="Path to the trained joblib model")
+                        help="Path to the trained joblib SVM model")
+    parser.add_argument("--cnn-model", type=Path, default=Path("artifacts/cry_cnn.pt"),
+                        help="Path to the trained PyTorch CNN model (preferred when present)")
     args = parser.parse_args()
     root = tk.Tk()
-    CryMonitor(root, args.model)
+    CryMonitor(root, args.model, args.cnn_model)
     root.mainloop()
 
 

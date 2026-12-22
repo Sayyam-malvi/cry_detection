@@ -3,4 +3,10 @@ __pycache__/
 data/
 artifacts/
 .venv/
+.ppt-build/
+Baby Cry Sence Dataset/
+Dataset/
+deliverables/
+*.png
 
+.push-worktree/

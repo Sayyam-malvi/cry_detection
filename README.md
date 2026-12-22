@@ -53,6 +53,18 @@ To reach a credible 95% result, the next step is to obtain permission for the la
 
 The requested 95% accuracy is an evaluation target, not a guaranteed result. The script records whether the fold-held-out evaluation reached 95%. The live monitor uses the same MFCC preprocessing and a 10% cry-score threshold.
 
+## CNN cry detector (current best)
+
+`train_cry_cnn.py` trains a small 2D CNN on 64-bin log-Mel spectrograms and pools every local labeled source: the supplied `Dataset/` cry/not-cry WAVs, the cleaned Donate-a-Cry corpus, ESC-50 (`crying_baby` vs all other categories), and the merged EnesBabyCries clips (`--no-include-enes` to exclude them). Exact-duplicate audio is removed by SHA-256, and evaluation uses 5-fold `StratifiedGroupKFold` keyed on recording UUIDs / ESC-50 filenames / EnesBabyCries baby IDs, so clips from the same recording or baby never appear in both train and test. SpecAugment-style frequency/time masks, gain shifts, and noise are applied during training only.
+
+```powershell
+python train_cry_cnn.py --include-enes --output-dir artifacts
+```
+
+Current result on 5,741 deduplicated clips (3,565 cry / 2,176 non-cry, 2,329 recording groups): **99.1% out-of-fold accuracy**, 99.1% cry recall, 0.999 ROC-AUC at a 0.5 threshold — the 95% target is reached on this grouped evaluation (`artifacts/cry_cnn_metrics.json`). Per-fold accuracies ranged 98.6–99.7%. This is still a dataset evaluation, not a cradle-microphone validation; record test clips on the target hardware before trusting alerts.
+
+`live_monitor.py` automatically prefers `artifacts/cry_cnn.pt` when present (falling back to the joblib SVM), and now requires **two consecutive** cry-scored five-second windows before showing CRY DETECTED and sounding the alert, with a POSSIBLE CRY state in between to reduce false alarms.
+
 ## Cry-reason experiment (research baseline)
 
 `train_cry_reasons.py` is a separate, offline five-class experiment. It predicts the caregiver-assigned Donate-a-Cry categories `belly_pain`, `burping`, `discomfort`, `hungry`, and `tired`; these are weakly labeled suspected reasons, not verified causes. The corpus has only 457 clips across 221 recording groups and is highly imbalanced (382 hungry, but only 8 burping). There is no official anger class, and `discomfort` must not be relabeled as anger. “Food” can be described as the dataset's `hungry` label.
