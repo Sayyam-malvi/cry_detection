@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import threading
+import time
 import tkinter as tk
 from pathlib import Path
 
@@ -52,6 +53,10 @@ class CryMonitor:
         self.cry_streak = 0
         self.cnn_model = None
         self.cnn_threshold = CRY_THRESHOLD
+        self.cry_since: float | None = None   # time.monotonic() when cry began
+        self.cry_since_wall: float | None = None
+        self.peak_score = 0.0
+        self.event_log = Path("artifacts/cry_events.csv")
 
         root.title("Automated Cradle | Cry Detection Monitor")
         root.geometry("640x400")
@@ -75,6 +80,9 @@ class CryMonitor:
         self.intensity = tk.Label(root, text="Cry intensity: --", bg="#101820",
                                   fg="#9fb3c8", font=("Segoe UI", 10))
         self.intensity.pack()
+        self.duration = tk.Label(root, text="Cry duration: --", bg="#101820",
+                                 fg="#9fb3c8", font=("Segoe UI", 10, "bold"))
+        self.duration.pack()
         self.status = tk.Label(root, text="Checking for trained model…", bg="#101820",
                                fg="#9fb3c8", font=("Segoe UI", 10))
         self.status.pack(pady=6)
@@ -174,13 +182,25 @@ class CryMonitor:
                         intensity: dict | None = None) -> None:
         """Update the visible label after the worker finishes one audio window."""
         threshold = self.active_threshold()
+        now = time.monotonic()
         if cry_score >= threshold:
             self.cry_streak += 1
+            if self.cry_since is None:
+                self.cry_since = now
+                self.cry_since_wall = time.time()
+            self.peak_score = max(self.peak_score, cry_score)
         else:
             self.cry_streak = 0
         confirmed = self.cry_streak >= CONFIRM_WINDOWS
         if confirmed:
-            self.result.configure(text="CRY DETECTED", bg="#632d32", fg="#ffe6e6")
+            elapsed = now - (self.cry_since or now)
+            if elapsed >= 120:
+                status = "ESCALATING CRY"
+            elif elapsed >= 30:
+                status = "PROLONGED CRY"
+            else:
+                status = "CRY DETECTED"
+            self.result.configure(text=status, bg="#632d32", fg="#ffe6e6")
             if not self.alert_active:
                 self.play_alert()
             self.alert_active = True
@@ -188,12 +208,23 @@ class CryMonitor:
             self.result.configure(text="POSSIBLE CRY", bg="#4d3a1e", fg="#ffe9c9")
             self.alert_active = False
         else:
+            if self.cry_since is not None:
+                self._log_cry_event(now)
+                self.cry_since = None
+                self.cry_since_wall = None
+                self.peak_score = 0.0
             self.result.configure(text="NO CRY DETECTED", bg="#244c3a", fg="#e6ffed")
             self.alert_active = False
         streak_note = f" | streak {self.cry_streak}/{CONFIRM_WINDOWS}" if self.cry_streak else ""
         self.score.configure(
             text=f"Cry score: {cry_score:.1%} | threshold: {threshold:.0%}{streak_note}"
         )
+        if self.cry_since is not None:
+            self.duration.configure(
+                text=f"Cry duration: {now - self.cry_since:.0f}s "
+                     f"(peak score {self.peak_score:.0%})")
+        else:
+            self.duration.configure(text="Cry duration: --")
         level_dbfs = 20 * np.log10(max(rms, 1e-8))
         self.level.configure(text=f"Microphone level: {level_dbfs:.1f} dBFS")
         if intensity is not None and intensity.get("grade") != "UNKNOWN":
@@ -203,6 +234,24 @@ class CryMonitor:
                      f"pitch {intensity['pitch_hz']:.0f} Hz)")
         else:
             self.intensity.configure(text="Cry intensity: --")
+
+    def _log_cry_event(self, ended_monotonic: float) -> None:
+        """Append a completed cry episode to artifacts/cry_events.csv."""
+        if self.cry_since is None:
+            return
+        try:
+            self.event_log.parent.mkdir(parents=True, exist_ok=True)
+            new_file = not self.event_log.exists() or self.event_log.stat().st_size == 0
+            with self.event_log.open("a", encoding="utf-8") as f:
+                if new_file:
+                    f.write("start_iso,end_iso,duration_s,peak_score\n")
+                start_iso = time.strftime("%Y-%m-%dT%H:%M:%S",
+                                          time.localtime(self.cry_since_wall or time.time()))
+                end_iso = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime())
+                f.write(f"{start_iso},{end_iso},{ended_monotonic - self.cry_since:.1f},"
+                        f"{self.peak_score:.3f}\n")
+        except Exception:
+            pass  # logging must never break the monitor
 
     def play_alert(self) -> None:
         """Play one system notification sound when a cry is first detected."""
