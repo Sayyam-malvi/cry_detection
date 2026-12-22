@@ -18,6 +18,8 @@ from pathlib import Path
 
 import joblib
 import numpy as np
+from scipy.fft import dct
+from scipy.io import wavfile
 from sklearn.ensemble import ExtraTreesClassifier, RandomForestClassifier
 from sklearn.base import clone
 from sklearn.metrics import (accuracy_score, balanced_accuracy_score,
@@ -28,6 +30,7 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
 
+from train_cry_detector import FBANK, N_MFCC, SR, prepare_audio
 from train_cry_reasons import reason_features
 
 
@@ -107,9 +110,41 @@ def load_binary_data(root: Path, type_root: Path):
     return paths, np.asarray(labels), groups, skipped_ogg
 
 
-def extract(paths):
-    print(f"Extracting 50 audio features from {len(paths)} WAV clips…", flush=True)
-    return np.vstack([reason_features(path) for path in paths])
+def extract(paths, feature_fn=reason_features):
+    print(f"Extracting {feature_fn.__name__} features from {len(paths)} WAV clips…", flush=True)
+    return np.vstack([feature_fn(path) for path in paths])
+
+
+def oversampled_indices(labels: np.ndarray, seed: int) -> np.ndarray:
+    """Balance only the current training fold by repeating its minority clips."""
+    rng = np.random.default_rng(seed)
+    classes, counts = np.unique(labels, return_counts=True)
+    target = int(counts.max())
+    selected = list(range(len(labels)))
+    for label, count in zip(classes, counts):
+        class_indices = np.flatnonzero(labels == label)
+        if count < target:
+            selected.extend(rng.choice(class_indices, size=target - int(count), replace=True).tolist())
+    return np.asarray(selected, dtype=int)
+
+
+def temporal_type_features(path: Path) -> np.ndarray:
+    """Keep MFCC statistics in four time regions across the full seven seconds."""
+    rate, audio = wavfile.read(path)
+    x = prepare_audio(audio, rate)
+    # Type recordings are about seven seconds. Pad short clips, and cap outliers.
+    needed = 7 * SR
+    x = np.pad(x, (0, max(0, needed - len(x))))[:needed]
+    n_fft, hop = 512, 256
+    frames = np.lib.stride_tricks.sliding_window_view(x, n_fft)[::hop]
+    spectrum = np.abs(np.fft.rfft(frames * np.hanning(n_fft), axis=1)) ** 2
+    logmel = np.log(np.maximum(spectrum @ FBANK.T, 1e-10))
+    mfcc = dct(logmel, type=2, axis=1, norm="ortho")[:, :N_MFCC]
+    # Four regions retain coarse changes over time while keeping a small vector.
+    parts = np.array_split(mfcc, 4)
+    temporal = [part.mean(axis=0) for part in parts] + [part.std(axis=0) for part in parts]
+    global_features = reason_features(path)
+    return np.concatenate([global_features, *temporal]).astype(np.float32)
 
 
 def report_predictions(y, pred, classes):
@@ -165,42 +200,60 @@ def evaluate_binary(paths, y, groups):
 
 
 def evaluate_types(paths, y, groups):
-    X = extract(paths)
+    X_global = extract(paths)
+    X_temporal = extract(paths, temporal_type_features)
     classes = sorted(set(y.tolist()))
     # Cold/hot has only three independent UUIDs, so 3 folds is the largest
     # grouped split that can test each available group once.
     splitter = StratifiedGroupKFold(n_splits=3, shuffle=True, random_state=42)
-    candidates = {
-        "rbf_svm": make_pipeline(StandardScaler(), SVC(class_weight="balanced", C=10, gamma="scale")),
-        "extra_trees": ExtraTreesClassifier(
+    prototypes = {
+        "rbf_svm_global": (make_pipeline(StandardScaler(), SVC(class_weight="balanced", C=10, gamma="scale")), X_global, False),
+        "extra_trees_global": (ExtraTreesClassifier(
             n_estimators=500, class_weight="balanced", max_features="sqrt",
             random_state=42, n_jobs=-1,
-        ),
-        "random_forest": RandomForestClassifier(
+        ), X_global, False),
+        "random_forest_global": (RandomForestClassifier(
             n_estimators=500, class_weight="balanced_subsample", max_features="sqrt",
             random_state=42, n_jobs=-1,
-        ),
+        ), X_global, False),
+        "rbf_svm_temporal": (make_pipeline(StandardScaler(), SVC(class_weight="balanced", C=10, gamma="scale")), X_temporal, False),
+        "extra_trees_temporal": (ExtraTreesClassifier(
+            n_estimators=500, class_weight="balanced", max_features="sqrt",
+            random_state=42, n_jobs=-1,
+        ), X_temporal, False),
+        "oversampled_svm_temporal": (make_pipeline(StandardScaler(), SVC(C=10, gamma="scale")), X_temporal, True),
+        "oversampled_rf_temporal": (RandomForestClassifier(
+            n_estimators=500, max_features="sqrt", random_state=42, n_jobs=-1,
+        ), X_temporal, True),
     }
     results = {}
-    for name, prototype in candidates.items():
+    for name, (prototype, X, balance) in prototypes.items():
         oof = np.empty(len(y), dtype=object)
-        for train, test in splitter.split(X, y, groups):
+        for fold, (train, test) in enumerate(splitter.split(X, y, groups), start=1):
+            train_fit = train
+            if balance:
+                train_fit = train[oversampled_indices(y[train], seed=300 + fold)]
             model = clone(prototype)
-            model.fit(X[train], y[train])
+            model.fit(X[train_fit], y[train_fit])
             oof[test] = model.predict(X[test])
         results[name] = report_predictions(y, oof.tolist(), classes)
         results[name]["target_accuracy_95pct_reached"] = results[name]["accuracy"] >= 0.95
         print(f"Cry types {name}: accuracy {results[name]['accuracy']:.3f}; macro-F1 {results[name]['macro_f1']:.3f}", flush=True)
-    # ExtraTrees was strongest on this grouped comparison, so save it as the
-    # cry-type candidate. The SVM and forest comparisons remain in the report.
-    final_type = candidates["extra_trees"].fit(X, y)
+    selected = max(results, key=lambda name: results[name]["macro_f1"])
+    final_prototype, final_X, final_balance = prototypes[selected]
+    if final_balance:
+        all_fit = oversampled_indices(y, seed=42)
+        final_type = final_prototype.fit(final_X[all_fit], y[all_fit])
+    else:
+        final_type = final_prototype.fit(final_X, y)
     return {
         "dataset": "supplied Baby Cry Sence Dataset class folders (WAV files)",
         "clips": int(len(y)),
         "class_counts": {c: int(np.sum(y == c)) for c in classes},
         "recording_groups": int(len(set(groups.tolist()))),
         "evaluation": "3-fold StratifiedGroupKFold by filename UUID; largest possible fold count because cold_hot has three independent UUID groups",
-        "saved_candidate": "extra_trees",
+        "saved_candidate": selected,
+        "features": "global MFCC summary, with temporal candidates adding MFCC mean/std for four regions across seven seconds",
         "candidates": results,
     }, final_type
 
