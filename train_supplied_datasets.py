@@ -42,7 +42,21 @@ def digest(path: Path) -> str:
     return h.hexdigest()
 
 
-def load_type_data(root: Path, include_enes: bool = False):
+UUID_RE = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+
+def recording_group(stem: str) -> str:
+    """Group key for CV: UUID when present, else the leading baby-id token."""
+    match = UUID_RE.search(stem)
+    if match:
+        return match.group(0).lower()
+    return re.split(r"[_\-]", stem)[0].lower() or stem.lower()
+
+
+def load_type_data(root: Path, include_enes: bool = False,
+                   extra_root: Path | None = None):
     paths, labels, groups = [], [], []
     seen_hashes = set()
     for folder in sorted(p for p in root.iterdir() if p.is_dir()):
@@ -54,7 +68,7 @@ def load_type_data(root: Path, include_enes: bool = False):
             paths.append(path)
             labels.append(folder.name)
             # UUID prefix identifies related Donate-a-Cry clips from one baby.
-            groups.append(path.stem[:36].lower())
+            groups.append(recording_group(path.stem))
 
     # Optionally add the three directly mappable parent-reported labels.
     enes_root = root.parent / "data" / "enesbabycries" / "merged_samples"
@@ -69,6 +83,22 @@ def load_type_data(root: Path, include_enes: bool = False):
                     paths.append(path)
                     labels.append(folder.name)
                     groups.append(f"enes:{baby_dir.name}")
+
+    # Newly collected clips in data_collection/recordings/<class>/.
+    # Filenames start with the baby id so grouped CV keeps one child's
+    # clips together. The unlabeled staging folder is ignored.
+    if extra_root is not None and extra_root.is_dir():
+        for folder in sorted(p for p in extra_root.iterdir() if p.is_dir()):
+            if folder.name == "unlabeled":
+                continue
+            for path in sorted(folder.glob("*.wav")):
+                digest_value = digest(path)
+                if digest_value in seen_hashes:
+                    continue
+                seen_hashes.add(digest_value)
+                paths.append(path)
+                labels.append(folder.name)
+                groups.append(recording_group(path.stem))
     if not paths:
         raise FileNotFoundError(f"No WAV clips found under {root}")
     return paths, np.asarray(labels), np.asarray(groups)
@@ -291,7 +321,9 @@ def main():
     type_root = args.project_dir / "Baby Cry Sence Dataset"
     binary_root = args.project_dir / "Dataset"
 
-    type_paths, type_y, type_groups = load_type_data(type_root, include_enes=args.include_enes)
+    extra_root = args.project_dir / "data_collection" / "recordings"
+    type_paths, type_y, type_groups = load_type_data(
+        type_root, include_enes=args.include_enes, extra_root=extra_root)
     binary_paths, binary_y, binary_groups, skipped_ogg = load_binary_data(binary_root, type_root)
     print(f"Using supplied datasets only: {len(type_paths)} type WAVs; {len(binary_paths)} binary WAVs; {skipped_ogg} OGG files skipped.", flush=True)
 

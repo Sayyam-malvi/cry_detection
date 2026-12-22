@@ -313,6 +313,11 @@ def main() -> None:
         json.dumps(result, indent=2), encoding="utf-8")
     summary = {k: v for k, v in result.items() if k != "classification_report"}
     print(json.dumps(summary, indent=2), flush=True)
+    cm = np.asarray(result["confusion_matrix_labels_0_noncry_1_cry"])
+    print("\nConfusion matrix (rows = actual, cols = predicted):", flush=True)
+    print(f"{'':>10} {'pred non-cry':>14} {'pred cry':>10}", flush=True)
+    print(f"{'actual non-cry':>15} {cm[0, 0]:>14} {cm[0, 1]:>10}", flush=True)
+    print(f"{'actual cry':>15} {cm[1, 0]:>14} {cm[1, 1]:>10}", flush=True)
 
 
 if __name__ == "__main__":
