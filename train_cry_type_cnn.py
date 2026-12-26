@@ -21,29 +21,58 @@ from torch.utils.data import DataLoader, TensorDataset
 
 UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
+BROAD_CLASS_MAP = {
+    "hungry": "hungry",
+    "belly_pain": "discomfort_pain",
+    "discomfort": "discomfort_pain",
+    "cold_hot": "discomfort_pain",
+    "tired": "soothing_needed",
+    "lonely": "soothing_needed",
+    "scared": "soothing_needed",
+    "burping": "soothing_needed",
+}
 
-def load_cry_type_data(project_dir: Path) -> tuple[list[Path], list[str], list[str]]:
-    """Load WAV clips and recording groups from Baby Cry Sence Dataset and EnesBabyCries."""
+
+def load_cry_type_data(project_dir: Path, merge_broad: bool = False) -> tuple[list[Path], list[str], list[str]]:
+    """Load WAV clips and recording groups from audio/ (4-class) or fallback datasets."""
     paths: list[Path] = []
     labels: list[str] = []
     groups: list[str] = []
 
-    bcs_dir = project_dir / "Baby Cry Sence Dataset"
-    if bcs_dir.exists():
-        for cls_dir in sorted(p for p in bcs_dir.iterdir() if p.is_dir()):
+    audio_dir = project_dir / "audio"
+    if audio_dir.exists():
+        for cls_dir in sorted(p for p in audio_dir.iterdir() if p.is_dir()):
+            lbl = cls_dir.name.replace(" ", "_")
             for wav in sorted(cls_dir.glob("*.wav")):
                 m = UUID_RE.search(wav.stem)
-                grp = m.group(0).lower() if m else wav.stem
+                grp = m.group(0).lower() if m else f"audio_{wav.stem}"
                 paths.append(wav)
-                labels.append(cls_dir.name)
+                labels.append(lbl)
+                groups.append(grp)
+        return paths, labels, groups
+
+    for ds_name in ("Baby Cry Dataset", "Baby Cry Sence Dataset"):
+        ds_dir = project_dir / ds_name
+        if not ds_dir.exists():
+            continue
+        for cls_dir in sorted(p for p in ds_dir.iterdir() if p.is_dir()):
+            raw_name = cls_dir.name.replace(" ", "_")
+            lbl = BROAD_CLASS_MAP.get(raw_name, raw_name) if merge_broad else raw_name
+            for wav in sorted(cls_dir.glob("*.wav")):
+                m = UUID_RE.search(wav.stem)
+                grp = m.group(0).lower() if m else f"{ds_name}_{wav.stem}"
+                paths.append(wav)
+                labels.append(lbl)
                 groups.append(grp)
 
     enes_dir = project_dir / "data" / "EnesBabyCries"
     if enes_dir.exists():
         for cls_dir in sorted(p for p in enes_dir.iterdir() if p.is_dir()):
+            raw_name = cls_dir.name.replace(" ", "_")
+            lbl = BROAD_CLASS_MAP.get(raw_name, raw_name) if merge_broad else raw_name
             for wav in sorted(cls_dir.glob("*.wav")):
                 paths.append(wav)
-                labels.append(cls_dir.name)
+                labels.append(lbl)
                 groups.append(f"enes_{wav.stem}")
 
     return paths, labels, groups
