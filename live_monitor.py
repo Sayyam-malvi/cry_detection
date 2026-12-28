@@ -12,8 +12,9 @@ import argparse
 import threading
 import time
 import tkinter as tk
-from tkinter import ttk
+from tkinter import filedialog, ttk
 from pathlib import Path
+from scipy.io import wavfile
 
 try:
     import winsound
@@ -41,7 +42,22 @@ except ImportError:  # torch optional: fall back to the joblib SVM pipeline
     CryCNN = None
     logmel_spectrogram = None
 
-CONFIRM_WINDOWS = 2  # consecutive cry-scored windows required before alerting
+try:
+    from train_cry_type_cnn import (
+        CryTypeCNN,
+        FBANK as TYPE_FBANK,
+        HOP as TYPE_HOP,
+        N_FFT as TYPE_N_FFT,
+        WINDOW as TYPE_WINDOW,
+    )
+except ImportError:
+    CryTypeCNN = None
+    TYPE_FBANK = None
+    TYPE_HOP = 256
+    TYPE_N_FFT = 512
+    TYPE_WINDOW = 7.0
+
+CONFIRM_WINDOWS = 1  # cry-scored windows required before alerting
 
 
 class CryMonitor:
@@ -61,6 +77,8 @@ class CryMonitor:
         self.cry_streak = 0
         self.cnn_model = None
         self.cnn_threshold = CRY_THRESHOLD
+        self.type_model = None
+        self.type_classes: list[str] = []
         self.cry_since: float | None = None   # time.monotonic() when cry began
         self.cry_since_wall: float | None = None
         self.peak_score = 0.0
@@ -88,6 +106,9 @@ class CryMonitor:
         self.intensity = tk.Label(root, text="Cry intensity: --", bg="#101820",
                                   fg="#9fb3c8", font=("Segoe UI", 10))
         self.intensity.pack()
+        self.cry_type_label = tk.Label(root, text="Cry type: --", bg="#101820",
+                                       fg="#9fb3c8", font=("Segoe UI", 10, "bold"))
+        self.cry_type_label.pack()
         self.duration = tk.Label(root, text="Cry duration: --", bg="#101820",
                                  fg="#9fb3c8", font=("Segoe UI", 10, "bold"))
         self.duration.pack()
@@ -109,6 +130,9 @@ class CryMonitor:
         self.stop_button = tk.Button(buttons, text="Stop", command=self.stop,
                                      font=("Segoe UI", 11), padx=16, pady=8, state=tk.DISABLED)
         self.stop_button.pack(side=tk.LEFT, padx=6)
+        self.test_button = tk.Button(buttons, text="Test WAV file", command=self.test_wav,
+                                     font=("Segoe UI", 11), padx=16, pady=8)
+        self.test_button.pack(side=tk.LEFT, padx=6)
 
         mic_frame = tk.Frame(root, bg="#101820")
         mic_frame.pack(pady=(10, 0))
@@ -132,6 +156,18 @@ class CryMonitor:
         )
         self.mic_menu.pack(side=tk.LEFT)
 
+        thresh_frame = tk.Frame(root, bg="#101820")
+        thresh_frame.pack(pady=(8, 0))
+        tk.Label(thresh_frame, text="Sensitivity threshold:", bg="#101820", fg="#9fb3c8",
+                 font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(0, 6))
+        self.threshold_var = tk.DoubleVar(value=0.30)
+        self.threshold_scale = tk.Scale(
+            thresh_frame, from_=0.10, to=0.90, resolution=0.05,
+            orient=tk.HORIZONTAL, variable=self.threshold_var,
+            bg="#101820", fg="#dce7f0", highlightthickness=0, length=200,
+        )
+        self.threshold_scale.pack(side=tk.LEFT)
+
         tk.Label(root, text="Analyzes 5-second microphone windows at 16 kHz",
                  bg="#101820", fg="#74899b", font=("Segoe UI", 9)).pack(pady=10)
 
@@ -145,6 +181,16 @@ class CryMonitor:
                 self.model = True  # marker: a classifier is available
                 self.status.configure(
                     text=f"Model loaded: {cnn_path} (CNN)", fg="#8bd49c")
+                type_path = cnn_path.parent / "cry_type_cnn.pt"
+                if type_path.exists() and CryTypeCNN is not None:
+                    try:
+                        t_ckpt = torch.load(type_path, map_location="cpu", weights_only=True)
+                        self.type_classes = list(t_ckpt["classes"])
+                        self.type_model = CryTypeCNN(num_classes=len(self.type_classes))
+                        self.type_model.load_state_dict(t_ckpt["state_dict"])
+                        self.type_model.eval()
+                    except Exception:
+                        self.type_model = None
             except Exception as exc:
                 self.status.configure(text=f"Could not load CNN model: {exc}", fg="#ff7b72")
                 self.start_button.configure(state=tk.DISABLED)
@@ -198,8 +244,9 @@ class CryMonitor:
                 cry_score = self.score_audio(np.asarray(audio))
                 intensity = analyze_intensity(np.asarray(audio).reshape(-1))
                 prediction = int(cry_score >= self.active_threshold())
+                cry_type = self.predict_cry_type(np.asarray(audio)) if prediction else None
                 self.root.after(0, self.show_prediction, prediction, cry_score,
-                                rms, intensity)
+                                rms, intensity, cry_type)
             except Exception as exc:
                 if not self.closing:
                     self.root.after(0, self.show_error, str(exc))
@@ -208,6 +255,8 @@ class CryMonitor:
             self.root.after(0, self.listening_stopped)
 
     def active_threshold(self) -> float:
+        if hasattr(self, "threshold_var"):
+            return float(self.threshold_var.get())
         return self.cnn_threshold if self.cnn_model is not None else CRY_THRESHOLD
 
     def score_audio(self, audio: np.ndarray) -> float:
@@ -220,8 +269,32 @@ class CryMonitor:
         vector = features_from_audio(audio, SR).reshape(1, -1)
         return float(self.model.predict_proba(vector)[0, 1])
 
+    def predict_cry_type(self, audio: np.ndarray) -> tuple[str, float] | None:
+        """Classify the cry type using the Stage 2 CryTypeCNN if loaded."""
+        if self.type_model is None or TYPE_FBANK is None or torch is None:
+            return None
+        x = np.asarray(audio, dtype=np.float32).reshape(-1)
+        max_val = float(np.max(np.abs(x))) if len(x) else 0.0
+        if max_val > 0:
+            x = x / max_val
+        needed = int(TYPE_WINDOW * SR)
+        if len(x) < needed:
+            x = np.pad(x, (0, needed - len(x)))
+        else:
+            x = x[:needed]
+        frames = np.lib.stride_tricks.sliding_window_view(x, TYPE_N_FFT)[::TYPE_HOP]
+        spec = np.abs(np.fft.rfft(frames * np.hanning(TYPE_N_FFT), axis=1)) ** 2
+        logmel = np.log(np.maximum(spec @ TYPE_FBANK.T, 1e-10))
+        logmel = ((logmel - logmel.mean()) / (logmel.std() + 1e-6)).T.astype(np.float32)
+        xb = torch.from_numpy(logmel[None, None]).float()
+        with torch.no_grad():
+            probs = torch.softmax(self.type_model(xb), dim=1)[0]
+            idx = int(torch.argmax(probs))
+            return self.type_classes[idx], float(probs[idx])
+
     def show_prediction(self, prediction: int, cry_score: float, rms: float,
-                        intensity: dict | None = None) -> None:
+                        intensity: dict | None = None,
+                        cry_type: tuple[str, float] | None = None) -> None:
         """Update the visible label after the worker finishes one audio window."""
         threshold = self.active_threshold()
         now = time.monotonic()
@@ -276,6 +349,12 @@ class CryMonitor:
                      f"pitch {intensity['pitch_hz']:.0f} Hz)")
         else:
             self.intensity.configure(text="Cry intensity: --")
+        if cry_type is not None:
+            label, conf = cry_type
+            self.cry_type_label.configure(
+                text=f"Cry type: {label.replace('_', ' ')} ({conf:.0%})", fg="#ffe6e6")
+        else:
+            self.cry_type_label.configure(text="Cry type: --", fg="#9fb3c8")
 
     def _log_cry_event(self, ended_monotonic: float) -> None:
         """Append a completed cry episode to artifacts/cry_events.csv."""
@@ -324,6 +403,40 @@ class CryMonitor:
         self.stop_event.set()
         self.status.configure(text="Stopping after current audio window…", fg="#ffbf69")
         self.stop_button.configure(state=tk.DISABLED)
+
+    def test_wav(self) -> None:
+        """Load a WAV file and run it through the cry detector."""
+        if self.model is None:
+            return
+        path = filedialog.askopenfilename(
+            title="Select a WAV file to test",
+            filetypes=[("WAV files", "*.wav"), ("All files", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            rate, data = wavfile.read(path)
+            audio = np.asarray(data, dtype=np.float32)
+            if np.issubdtype(data.dtype, np.integer):
+                audio = audio / float(np.iinfo(data.dtype).max)
+            if audio.ndim > 1:
+                audio = audio.mean(axis=1)
+            if rate != SR and len(audio) > 0:
+                new_len = int(round(len(audio) * SR / rate))
+                audio = np.interp(
+                    np.linspace(0, len(audio) - 1, new_len, dtype=np.float32),
+                    np.arange(len(audio), dtype=np.float32),
+                    audio,
+                ).astype(np.float32)
+            rms = float(np.sqrt(np.mean(np.square(audio)))) if len(audio) else 0.0
+            cry_score = self.score_audio(audio)
+            intensity = analyze_intensity(audio.reshape(-1))
+            prediction = int(cry_score >= self.active_threshold())
+            cry_type = self.predict_cry_type(audio) if prediction else None
+            self.status.configure(text=f"Tested file: {Path(path).name}", fg="#8bd49c")
+            self.show_prediction(prediction, cry_score, rms, intensity, cry_type)
+        except Exception as exc:
+            self.show_error(f"WAV test failed: {exc}")
 
     def close(self) -> None:
         """Stop capture and close the window."""
