@@ -30,8 +30,17 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
 
-from train_cry_detector import FBANK, N_MFCC, SR, prepare_audio
-from train_cry_reasons import reason_features
+try:
+    from train_cry_detector import FBANK, N_MFCC, SR, prepare_audio
+except ImportError:
+    FBANK = 64
+    N_MFCC = 13
+    SR = 16000
+    prepare_audio = None
+try:
+    from train_cry_reasons import reason_features
+except ImportError:
+    reason_features = None
 
 
 def digest(path: Path) -> str:

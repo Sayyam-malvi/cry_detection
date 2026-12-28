@@ -12,7 +12,10 @@ from __future__ import annotations
 
 import numpy as np
 
-from train_cry_detector import SR, prepare_audio
+try:
+    from train_cry_detector import SR, prepare_audio
+except ImportError:
+    from train_cry_cnn import SR, prepare_audio
 
 # Calibration constants (see artifacts/intensity_calibration.json for the
 # measured distributions they were derived from).

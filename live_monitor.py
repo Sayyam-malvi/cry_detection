@@ -12,6 +12,7 @@ import argparse
 import threading
 import time
 import tkinter as tk
+from tkinter import ttk
 from pathlib import Path
 
 try:
@@ -23,7 +24,13 @@ import joblib
 import numpy as np
 import sounddevice as sd
 
-from train_cry_detector import CRY_THRESHOLD, SR, WINDOW, features_from_audio
+try:
+    from train_cry_detector import CRY_THRESHOLD, SR, WINDOW, features_from_audio
+except ImportError:
+    CRY_THRESHOLD = 0.5
+    SR = 16000
+    WINDOW = 5.0
+    features_from_audio = None
 from cry_analyzer import analyze_intensity
 
 try:
@@ -41,7 +48,8 @@ class CryMonitor:
     """Small Tkinter UI that displays predictions from live microphone audio."""
 
     def __init__(self, root: tk.Tk, model_path: Path,
-                 cnn_path: Path | None = None) -> None:
+                 cnn_path: Path | None = None,
+                 device: int | None = None) -> None:
         self.root = root
         self.model_path = model_path
         self.cnn_path = cnn_path
@@ -59,9 +67,9 @@ class CryMonitor:
         self.event_log = Path("artifacts/cry_events.csv")
 
         root.title("Automated Cradle | Cry Detection Monitor")
-        root.geometry("640x400")
+        root.geometry("640x520")
         root.configure(bg="#101820")
-        root.minsize(560, 360)
+        root.minsize(560, 480)
 
         tk.Label(root, text="AUTOMATED CRADLE", bg="#101820", fg="#9fb3c8",
                  font=("Segoe UI", 12, "bold")).pack(pady=(22, 4))
@@ -101,8 +109,31 @@ class CryMonitor:
         self.stop_button = tk.Button(buttons, text="Stop", command=self.stop,
                                      font=("Segoe UI", 11), padx=16, pady=8, state=tk.DISABLED)
         self.stop_button.pack(side=tk.LEFT, padx=6)
+
+        mic_frame = tk.Frame(root, bg="#101820")
+        mic_frame.pack(pady=(10, 0))
+        tk.Label(mic_frame, text="Microphone:", bg="#101820", fg="#9fb3c8",
+                 font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(0, 6))
+        self.input_devices = [
+            (i, d["name"]) for i, d in enumerate(sd.query_devices())
+            if d.get("max_input_channels", 0) > 0
+        ]
+        self.mic_var = tk.StringVar()
+        mic_labels = [f"{i}: {name}" for i, name in self.input_devices]
+        default_in = device if device is not None else sd.default.device[0]
+        selected_label = next(
+            (f"{i}: {name}" for i, name in self.input_devices if i == default_in),
+            mic_labels[0] if mic_labels else "",
+        )
+        self.mic_var.set(selected_label)
+        self.mic_menu = ttk.Combobox(
+            mic_frame, textvariable=self.mic_var, values=mic_labels,
+            state="readonly", width=48,
+        )
+        self.mic_menu.pack(side=tk.LEFT)
+
         tk.Label(root, text="Analyzes 5-second microphone windows at 16 kHz",
-                 bg="#101820", fg="#74899b", font=("Segoe UI", 9)).pack(pady=14)
+                 bg="#101820", fg="#74899b", font=("Segoe UI", 9)).pack(pady=10)
 
         if cnn_path is not None and cnn_path.exists() and torch is not None:
             try:
@@ -144,12 +175,23 @@ class CryMonitor:
         self.worker = threading.Thread(target=self.listen_loop, daemon=True)
         self.worker.start()
 
+    def _selected_device(self) -> int | None:
+        val = self.mic_var.get()
+        if ":" in val:
+            try:
+                return int(val.split(":", 1)[0])
+            except ValueError:
+                return None
+        return None
+
     def listen_loop(self) -> None:
         """Record five-second clips and send each clip through the trained pipeline."""
         frames = int(SR * WINDOW)
+        device_idx = self._selected_device()
         while not self.stop_event.is_set():
             try:
-                audio = sd.rec(frames, samplerate=SR, channels=1, dtype="float32", blocking=True)
+                audio = sd.rec(frames, samplerate=SR, channels=1, dtype="float32",
+                               blocking=True, device=device_idx)
                 if self.stop_event.is_set():
                     break
                 rms = float(np.sqrt(np.mean(np.square(audio))))
@@ -297,9 +339,11 @@ def main() -> None:
                         help="Path to the trained joblib SVM model")
     parser.add_argument("--cnn-model", type=Path, default=Path("artifacts/cry_cnn.pt"),
                         help="Path to the trained PyTorch CNN model (preferred when present)")
+    parser.add_argument("--device", type=int, default=None,
+                        help="Input audio device index (optional)")
     args = parser.parse_args()
     root = tk.Tk()
-    CryMonitor(root, args.model, args.cnn_model)
+    CryMonitor(root, args.model, args.cnn_model, args.device)
     root.mainloop()
 
 

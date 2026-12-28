@@ -28,7 +28,54 @@ from sklearn.metrics import (accuracy_score, balanced_accuracy_score,
                              precision_score, recall_score, roc_auc_score)
 from sklearn.model_selection import StratifiedGroupKFold
 
-from train_cry_detector import FBANK, SR, WINDOW, prepare_audio
+try:
+    from train_cry_detector import FBANK, SR, WINDOW, prepare_audio
+except ImportError:
+    SR = 16000
+    WINDOW = 5.0
+
+    def _build_fbank(n_mels: int = 64, n_fft: int = 512, sr: int = SR) -> np.ndarray:
+        def _hz_to_mel(hz: float) -> float:
+            return 2595.0 * np.log10(1.0 + hz / 700.0)
+
+        def _mel_to_hz(mel: np.ndarray) -> np.ndarray:
+            return 700.0 * (10.0 ** (mel / 2595.0) - 1.0)
+
+        mel_pts = np.linspace(_hz_to_mel(0.0), _hz_to_mel(sr / 2.0), n_mels + 2)
+        bins = np.floor((n_fft + 1) * _mel_to_hz(mel_pts) / sr).astype(int)
+        fb = np.zeros((n_mels, n_fft // 2 + 1), dtype=np.float32)
+        for m in range(1, n_mels + 1):
+            f_left, f_center, f_right = bins[m - 1], bins[m], bins[m + 1]
+            if f_center > f_left:
+                fb[m - 1, f_left:f_center] = (
+                    np.arange(f_left, f_center) - f_left
+                ) / (f_center - f_left)
+            if f_right > f_center:
+                fb[m - 1, f_center:f_right] = (
+                    f_right - np.arange(f_center, f_right)
+                ) / (f_right - f_center)
+        return fb
+
+    FBANK = _build_fbank()
+
+    def prepare_audio(audio: np.ndarray, rate: int = SR) -> np.ndarray:
+        x = np.asarray(audio, dtype=np.float32)
+        if x.ndim > 1:
+            x = x.mean(axis=1)
+        x = x.reshape(-1)
+        if rate != SR and len(x) > 0:
+            new_len = int(round(len(x) * SR / rate))
+            x = np.interp(
+                np.linspace(0, len(x) - 1, new_len, dtype=np.float32),
+                np.arange(len(x), dtype=np.float32),
+                x,
+            ).astype(np.float32)
+        target = int(SR * WINDOW)
+        if len(x) < target:
+            x = np.pad(x, (0, target - len(x)))
+        elif len(x) > target:
+            x = x[:target]
+        return x
 from train_supplied_datasets import load_binary_data
 
 N_FFT = 512

@@ -1,0 +1,87 @@
+{
+  "model": "CryTypeCNN on 64-bin log-Mel spectrograms",
+  "clips": 4871,
+  "classes": [
+    "burping",
+    "needs",
+    "physical_pain",
+    "scared"
+  ],
+  "evaluation": "3-fold StratifiedGroupKFold by recording UUID",
+  "epochs": 15,
+  "accuracy": 0.716074727981934,
+  "balanced_accuracy": 0.5578394681004268,
+  "macro_f1": 0.5399298052327297,
+  "target_accuracy_95pct_reached": false,
+  "confusion_matrix_labels_in_order": [
+    "burping",
+    "needs",
+    "physical_pain",
+    "scared"
+  ],
+  "confusion_matrix": [
+    [
+      65,
+      157,
+      34,
+      54
+    ],
+    [
+      90,
+      2582,
+      113,
+      318
+    ],
+    [
+      38,
+      403,
+      235,
+      98
+    ],
+    [
+      12,
+      37,
+      29,
+      606
+    ]
+  ],
+  "classification_report": {
+    "burping": {
+      "precision": 0.3170731707317073,
+      "recall": 0.20967741935483872,
+      "f1-score": 0.2524271844660194,
+      "support": 310.0
+    },
+    "needs": {
+      "precision": 0.8122050959421202,
+      "recall": 0.8320979697067354,
+      "f1-score": 0.822031200254696,
+      "support": 3103.0
+    },
+    "physical_pain": {
+      "precision": 0.5717761557177615,
+      "recall": 0.30361757105943155,
+      "f1-score": 0.39662447257383965,
+      "support": 774.0
+    },
+    "scared": {
+      "precision": 0.5631970260223048,
+      "recall": 0.8859649122807017,
+      "f1-score": 0.6886363636363636,
+      "support": 684.0
+    },
+    "accuracy": 0.716074727981934,
+    "macro avg": {
+      "precision": 0.5660628621034735,
+      "recall": 0.5578394681004268,
+      "f1-score": 0.5399298052327297,
+      "support": 4871.0
+    },
+    "weighted avg": {
+      "precision": 0.7075234255717578,
+      "recall": 0.716074727981934,
+      "f1-score": 0.6994518283872331,
+      "support": 4871.0
+    }
+  }
+}
